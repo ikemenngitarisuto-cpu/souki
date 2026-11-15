@@ -7,9 +7,10 @@
 モデルの取得、GPU の確認、頭部検出、CCIP（アニメキャラの同一判定）を受け持つ。
 キャラの判定ロジックそのものは chara.py にある。
 
-使っているモデル（どちらも DeepGHS の公開モデル）
-  頭部検出  deepghs/anime_head_detection   head_detect_v2.0_s
-  CCIP      deepghs/ccip_onnx               ccip-caformer-24-randaug-pruned
+使っているモデル
+  頭部検出  deepghs/anime_head_detection   head_detect_v2.0_s               （DeepGHS の公開モデル）
+  CCIP      deepghs/ccip_onnx               ccip-caformer-24-randaug-pruned  （DeepGHS の公開モデル）
+  タグ読み  SmilingWolf/wd-swinv2-tagger-v3 （Apache-2.0。v3.0 から。髪の色・目の色などを絵から読む）
 
 前処理・後処理は dghs-imgutils（MIT License, Copyright (c) 2022 DeepGHS）の
 実装を写したもの。ライブラリごと入れない理由は二つ。
@@ -39,7 +40,7 @@ from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
 
-VERSION = "2.5.0"
+VERSION = "3.0.0"
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_DIR = APP_DIR / "models"
@@ -75,22 +76,45 @@ MODELS = {
                   "metrics.json": True, "cluster.json": False},
         "approx_mb": 150,
     },
+    # タグ読み（v3.0）。頭と上半身の切り抜きから、髪の色・長さ・目の色・ツノ・獣耳・眼鏡・肌を読む。
+    # 版・大きさ・指紋は 2026-11-15 に配布元で確かめた（ライセンス Apache-2.0）。
+    # 無くても顔の判定は動く（optional）。足りなければ裏の「特徴を読む」仕事が取りに行く。
+    "tagger": {
+        "title": "特徴の読み取り (WD タガー v3)",
+        "repo": "SmilingWolf/wd-swinv2-tagger-v3",
+        "rev": "627aef95638667ddcaa3ac8ae625e88ea5b02f51",
+        "dir": "",
+        "files": {"model.onnx": True, "selected_tags.csv": True},
+        "sha256": {"model.onnx": "e6774bff34d43bd49f75a47db4ef217dce701c9847b546523eb85ff6dbba1db1",
+                   "selected_tags.csv": "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"},
+        "size": {"model.onnx": 467460978, "selected_tags.csv": 308468},
+        "license": "Apache-2.0",
+        "approx_mb": 470,
+        "optional": True,
+    },
 }
+CORE_MODELS = tuple(k for k, m in MODELS.items() if not m.get("optional"))
 
 
 def model_path(key: str, fname: str) -> Path:
     return MODEL_DIR / key / fname
 
 
-def models_ready() -> dict:
-    """必須ファイルが揃っているか。揃っていなければ何が足りないかを返す。"""
+def models_ready(keys=None) -> dict:
+    """必須ファイルが揃っているか。揃っていなければ何が足りないかを返す。
+    keys を省くと顔の判定に要るもの（頭部検出と CCIP）だけを見る。"""
     missing = []
-    for key, m in MODELS.items():
+    for key in (keys or CORE_MODELS):
+        m = MODELS[key]
         for fn, req in m["files"].items():
             p = model_path(key, fn)
             if req and (not p.exists() or p.stat().st_size == 0):
                 missing.append(f"{key}/{fn}")
     return {"ready": not missing, "missing": missing}
+
+
+def tagger_ready() -> bool:
+    return models_ready(("tagger",))["ready"]
 
 
 def _hf_url(repo: str, rev: str, path: str) -> str:
@@ -175,21 +199,23 @@ def _download(url: str, dest: Path, size: int | None, sha: str | None,
     return {"ok": False, "error": last_err or "取得に失敗しました"}
 
 
-def fetch_models(progress=None, log=print) -> dict:
-    """足りないモデルを取ってくる。すでにあるものは取り直さない。"""
+def fetch_models(progress=None, log=print, keys=None) -> dict:
+    """足りないモデルを取ってくる。すでにあるものは取り直さない。
+    keys を省くと全部（タグ読みも）。版を固定してあるものは、大きさと指紋を固定の値で確かめる。"""
     manifest_p = MODEL_DIR / "manifest.json"
     try:
         manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
     results = []
-    for key, m in MODELS.items():
+    for key in (keys or tuple(MODELS)):
+        m = MODELS[key]
         for fn, required in m["files"].items():
             dest = model_path(key, fn)
             if dest.exists() and dest.stat().st_size > 0:
                 results.append({"file": f"{key}/{fn}", "ok": True, "skipped": True})
                 continue
-            rel = f"{m['dir']}/{fn}"
+            rel = f"{m['dir']}/{fn}" if m.get("dir") else fn
             got = None
             for rev in dict.fromkeys([m["rev"], "main"]):
                 url = _hf_url(m["repo"], rev, rel)
@@ -206,6 +232,12 @@ def fetch_models(progress=None, log=print) -> dict:
                     sha = None             # 小さいファイルの etag は sha256 ではない
                 size = hd.get("x-linked-size") or None
                 size = int(size) if size and str(size).isdigit() else None
+                pin_sha = (m.get("sha256") or {}).get(fn)
+                pin_size = (m.get("size") or {}).get(fn)
+                if pin_sha:
+                    sha = pin_sha
+                if pin_size:
+                    size = pin_size
                 log(f"  取得中  {m['title']}  {fn}"
                     + (f"  ({size / 1e6:.0f} MB)" if size else ""))
 
@@ -230,7 +262,8 @@ def fetch_models(progress=None, log=print) -> dict:
     manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     ok = all(r["ok"] for r in results if r.get("required", True) and not r.get("skipped"))
     bad = [r for r in results if not r.get("ok")]
-    return {"ok": ok and models_ready()["ready"], "results": results,
+    want = tuple(keys or tuple(MODELS))
+    return {"ok": ok and models_ready(want)["ready"], "results": results,
             "error": (f"{bad[0]['file']}: {bad[0].get('error')}" if bad else None)}
 
 
@@ -394,6 +427,19 @@ def _synthetic_batch(n: int, size: int, seed: int = 7) -> np.ndarray:
     return ((x - CLIP_MEAN[None]) / CLIP_STD[None]).astype(np.float32)
 
 
+def _synthetic_tag_batch(n: int, size: int = 448, seed: int = 11) -> np.ndarray:
+    """タグ読みの試験の入力（縦・横・色の並び＝BGR、0〜255）。"""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:size, 0:size] / size
+    ims = []
+    for k in range(n):
+        base = np.stack([np.sin(xx * (3 + k) + yy * 2), np.cos(yy * (2 + k) - xx),
+                         np.sin((xx + yy) * (4 + k))], axis=-1) * 0.5 + 0.5
+        base = base + rng.normal(0, 0.05, base.shape)
+        ims.append(np.clip(base, 0, 1) * 255.0)
+    return np.ascontiguousarray(np.stack(ims).astype(np.float32))
+
+
 def choose_device(results: list[dict], preferred: str | None = None) -> str:
     """どの装置で解析するか決める。
 
@@ -482,7 +528,52 @@ def selftest(preferred: str | None = None, log=print, quick: bool = False) -> di
         "devices": results, "device": chosen,
     })
     save_env(env)
-    return {"ok": True, "devices": results, "device": chosen}
+    out = {"ok": True, "devices": results, "device": chosen}
+    if tagger_ready():
+        out["tagger"] = selftest_tagger(chosen, log=log)
+    return out
+
+
+def selftest_tagger(device: str | None = None, log=print) -> dict:
+    """タグ読みのモデルも、GPU で CPU と同じ答えが出るかを確かめる（確率の差が 0.03 以内）。
+    合わなければ、タグ読みだけ CPU で回す（顔の判定の装置はそのまま）。"""
+    if not tagger_ready():
+        return {"ok": False, "error": "タグ読みのモデルがまだありません"}
+    env = load_env()
+    device = device or env.get("device") or "cpu"
+    path = model_path("tagger", "model.onnx")
+    x = _synthetic_tag_batch(2)
+    ref_sess = make_session(path, "cpu")
+    in_name = ref_sess.get_inputs()[0].name
+    t0 = time.time()
+    ref = ref_sess.run(None, {in_name: x})[0]
+    res = {"device": "cpu", "cpu_speed": round(len(x) / max(time.time() - t0, 1e-6), 2), "diff": 0.0}
+    if device != "cpu":
+        try:
+            s = make_session(path, device)
+            s.run(None, {in_name: x[:1]})
+            t0 = time.time()
+            out = s.run(None, {in_name: x})[0]
+            res["speed"] = round(len(x) / max(time.time() - t0, 1e-6), 2)
+            res["diff"] = round(float(np.abs(out - ref).max()), 6)
+            if res["diff"] <= 0.03:
+                res["device"] = device
+            else:
+                res["error"] = f"{device} では CPU と答えが合いません（差 {res['diff']}）。タグ読みは CPU で回します"
+        except Exception as e:
+            res["error"] = f"{device} で動かせませんでした（{str(e).splitlines()[0][:160]}）。タグ読みは CPU で回します"
+    res["ok"] = True
+    res["tested_at"] = time.time()
+    env["tagger"] = res
+    save_env(env)
+    log(f"  タグ読み: {res['device']}" + (f"  ({res['error']})" if res.get("error") else ""))
+    return res
+
+
+def tagger_device() -> str:
+    """タグ読みに使う装置（試験で CPU と答えが合ったもの）。"""
+    t = load_env().get("tagger") or {}
+    return t.get("device") or "cpu"
 
 
 # --------------------------------------------------------------------------
@@ -718,6 +809,50 @@ class CCIP:
         self._lock = threading.Lock()
 
     def features(self, batch: np.ndarray) -> np.ndarray:
+        with self._lock:
+            return self.sess.run([self.out_name], {self.in_name: batch})[0].astype(np.float32)
+
+
+# --------------------------------------------------------------------------
+# タグ読み（WD タガー v3。SmilingWolf の公開モデル、Apache-2.0）
+# --------------------------------------------------------------------------
+
+TAG_SIZE = 448
+
+
+def tag_prepare(im: Image.Image, size: int = TAG_SIZE) -> np.ndarray:
+    """WD タガー v3 の入力にする。白で正方形に足し、448 四方へ（BICUBIC）、色は BGR、0〜255。
+    （配布元の見本 app.py と同じ手順。透明部分は load_rgb が白で埋めている）"""
+    im = im.convert("RGB")
+    w, h = im.size
+    m = max(w, h, 1)
+    canvas = Image.new("RGB", (m, m), (255, 255, 255))
+    canvas.paste(im, ((m - w) // 2, (m - h) // 2))
+    if m != size:
+        canvas = canvas.resize((size, size), Image.BICUBIC)
+    a = np.asarray(canvas, dtype=np.float32)[:, :, ::-1]
+    return np.ascontiguousarray(a)
+
+
+class TagReader:
+    """絵（切り抜き）から danbooru 式のタグの確率を読む。"""
+
+    def __init__(self, device: str = "cpu"):
+        import csv
+        self.sess = make_session(model_path("tagger", "model.onnx"), device)
+        self.device = device
+        self.in_name = self.sess.get_inputs()[0].name
+        self.out_name = self.sess.get_outputs()[0].name
+        self.names, self.cats = [], []
+        with open(model_path("tagger", "selected_tags.csv"), encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f):
+                self.names.append(str(r["name"]))
+                self.cats.append(int(r.get("category") or 0))
+        self.index = {n: i for i, n in enumerate(self.names)}
+        self.name = MODELS["tagger"]["repo"].split("/")[-1]
+        self._lock = threading.Lock()
+
+    def predict(self, batch: np.ndarray) -> np.ndarray:
         with self._lock:
             return self.sess.run([self.out_name], {self.in_name: batch})[0].astype(np.float32)
 

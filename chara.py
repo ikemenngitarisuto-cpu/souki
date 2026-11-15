@@ -19,9 +19,13 @@
 
 状態
   confirmed 確定 … 人が入れた / OK した
+              how='seen' 見た（画面に出ていた顔を確定した）… 見本になる
+              how='bulk' まとめて（見ていない分・注文ごと入れた分）… その子の絵として数えるが見本にしない
   auto      自動 … 機械が十分な自信で入れた
   review    確認待ち … 機械が迷った
   （c_reject） 否 … 「このキャラではない」。そのキャラへは二度と自動で入らない
+
+v3.0 からの判定（judge.py）・注文（orders.py）・絵から読んだ特徴（traits.py）は別のファイル。
 """
 
 from __future__ import annotations
@@ -46,40 +50,59 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+if __name__ == "__main__":
+    # chara.py を直接動かしたとき（setup・bench）、judge.py などの「import chara」が同じものを指すように
+    sys.modules.setdefault("chara", sys.modules[__name__])
+
+PARTS = ("vision", "traits", "judge", "orders", "sorting", "multi")   # chara.py が読み込む部品
+
 
 def _fresh_vision_bytecode() -> None:
-    """vision.py の控え（__pycache__）を中身で確かめる形にしておく（souki.py の fresh_bytecode と同じ。
+    """部品（vision.py など）の控え（__pycache__）を中身で確かめる形にしておく（souki.py の fresh_bytecode と同じ。
     chara.py を直接動かす setup のときのため）。"""
     import importlib.util
     import py_compile
-    src = Path(__file__).resolve().parent / "vision.py"
-    try:
-        pyc = Path(importlib.util.cache_from_source(str(src)))
-        with open(pyc, "rb") as f:
-            head = f.read(16)
-    except (OSError, NotImplementedError, ValueError):
-        head = b""
-    if len(head) == 16 and head[:4] == importlib.util.MAGIC_NUMBER and \
-            int.from_bytes(head[4:8], "little") == 0b11:
-        return
-    try:
-        py_compile.compile(str(src), cfile=str(pyc), doraise=True,
-                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
-    except Exception:
+    for name in PARTS:
+        src = Path(__file__).resolve().parent / f"{name}.py"
+        if not src.is_file():
+            continue
         try:
-            pyc.unlink()
+            pyc = Path(importlib.util.cache_from_source(str(src)))
+            with open(pyc, "rb") as f:
+                head = f.read(16)
+        except (OSError, NotImplementedError, ValueError):
+            head = b""
+        if len(head) == 16 and head[:4] == importlib.util.MAGIC_NUMBER and \
+                int.from_bytes(head[4:8], "little") == 0b11:
+            continue
+        try:
+            py_compile.compile(str(src), cfile=str(pyc), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
         except Exception:
-            pass
+            try:
+                pyc.unlink()
+            except Exception:
+                pass
 
 
 _fresh_vision_bytecode()
 import vision as V  # noqa: E402
 
-VERSION = "2.5.0"
+VERSION = "3.0.0"
 if V.VERSION != VERSION:
     raise ImportError(
         f"vision.py の版（{V.VERSION}）が chara.py（{VERSION}）と違います。"
         "ファイルの差し替え漏れがないか確認してください。")
+import traits as TR  # noqa: E402
+import judge as J  # noqa: E402
+import orders as OR  # noqa: E402
+import sorting as SO  # noqa: E402
+import multi as MU  # noqa: E402
+for _m in (TR, J, OR, SO, MU):
+    if getattr(_m, "VERSION", None) != VERSION:
+        raise ImportError(
+            f"{_m.__name__}.py の版（{getattr(_m, 'VERSION', '?')}）が chara.py（{VERSION}）と違います。"
+            "ファイルの差し替え漏れがないか確認してください。")
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -103,6 +126,16 @@ DEFAULTS = {
     "det_conf": 0.4,           # 頭部検出の確からしさの下限（imgutils の既定）
     "decode_workers": None,    # 画像を読むスレッド数（None = 自動）
     "exemplar_cap": 400,       # 1キャラあたり判定に使う見本の上限
+    # --- v3.0 の判定（judge.py）。どれも作者の PC の診断（bench）で確かめてから既定を入にする ---
+    "judge": "v3",             # "v3" / "v2"（前の版の決め方。比べるとき用）
+    "target_mix": 0.02,        # 「自動」の混入の目標（キャラごとの線を、手持ちで測ってここ以下に引く）
+    "use_crowd": False,        # その他大勢と比べる（近い順 30 枚の顔ぶれで決める）
+    "use_traits": False,       # 絵から読んだ特徴（髪の色など）が食い違えば入れない
+    "use_learned": False,      # ★ の子で見本が十分あれば、学んだ物差しを使う
+    "crowd_k": 30,             # 近所として見る枚数
+    "crowd_need": 2,           # 近所にその子の見本が何枚いれば「その子の近所」とみなすか
+    "auto_traits": True,       # 解析のあと、特徴を読む仕事を自動で回す（モデルが無ければ取りに行く）
+    "minor_ratio": 0.45,       # （v3.1）いちばん大きい頭のこの割合より小さい頭は「その他の人」
 }
 _CFG_LOCK = threading.Lock()
 
@@ -234,6 +267,70 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     val TEXT
 );
+-- v3.0: 絵から読んだ特徴（1 人ずつ。traits.py）
+CREATE TABLE IF NOT EXISTS c_traits (
+    instance_id INTEGER PRIMARY KEY,
+    model       TEXT,
+    data        TEXT,
+    at          REAL
+);
+-- v3.0: 決めた注文（sig = 注文の署名。chars = 左からのキャラの番号の JSON）
+CREATE TABLE IF NOT EXISTS c_orders (
+    sig        TEXT PRIMARY KEY,
+    chars      TEXT NOT NULL,
+    n          INTEGER,
+    decided_at REAL
+);
+-- v3.0: 絵ごとの注文（orders.py が images から作り直す）
+CREATE TABLE IF NOT EXISTS c_image_order (
+    image_id INTEGER PRIMARY KEY,
+    sig      TEXT,
+    heads    INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_cio_sig ON c_image_order(sig);
+-- v3.0: 否にしたとき、その顔が機械のどの判定で入っていたか（入った理由の内訳）
+CREATE TABLE IF NOT EXISTS c_reject_why (
+    instance_id  INTEGER NOT NULL,
+    character_id INTEGER NOT NULL,
+    state        TEXT,
+    reason       TEXT,
+    at           REAL,
+    PRIMARY KEY (instance_id, character_id)
+);
+-- v3.0: 抜き取り検査
+CREATE TABLE IF NOT EXISTS c_samples (
+    id           INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL,
+    ids          TEXT,
+    created_at   REAL,
+    done_at      REAL,
+    n            INTEGER,
+    bad          INTEGER,
+    expect       REAL,
+    data         TEXT
+);
+-- v3.0: 成績表（手持ちで測った結果。キャラごと・方式ごと）
+CREATE TABLE IF NOT EXISTS c_scores (
+    character_id INTEGER NOT NULL,
+    mode         TEXT NOT NULL,
+    at           REAL,
+    data         TEXT,
+    PRIMARY KEY (character_id, mode)
+);
+-- v3.1: 参照画像の控え（data/refs）に写っている子（台帳の絵とつながっていない控えを解析したもの）
+CREATE TABLE IF NOT EXISTS c_ref_faces (
+    sha          TEXT NOT NULL,
+    idx          INTEGER NOT NULL,
+    vec          BLOB,
+    character_id INTEGER,
+    score        REAL,
+    PRIMARY KEY (sha, idx)
+);
+-- v3.1: 双子・分身の絵（同じ子が 1 枚に何回も出てよい）
+CREATE TABLE IF NOT EXISTS c_image_fix (
+    image_id   INTEGER PRIMARY KEY,
+    allow_dupe INTEGER DEFAULT 0
+);
 """
 
 
@@ -251,14 +348,29 @@ def connect(readonly: bool = False) -> sqlite3.Connection:
     return con
 
 
+def _add_cols(con, table: str, cols: dict) -> None:
+    have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+    for c, typ in cols.items():
+        if c not in have:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {c} {typ}")
+
+
 def _migrate(con) -> None:
-    """前の版（2.0.0）の表に足りない列を足す。何度呼んでもよい。"""
-    cols = {r[1] for r in con.execute("PRAGMA table_info(c_proposal_members)")}
-    for c in ("grp", "grank"):
-        if c not in cols:
-            con.execute(f"ALTER TABLE c_proposal_members ADD COLUMN {c} INTEGER")
+    """前の版の表に足りない列を足す。何度呼んでもよい。"""
+    _add_cols(con, "c_proposal_members", {"grp": "INTEGER", "grank": "INTEGER"})
     con.execute("CREATE INDEX IF NOT EXISTS ix_cpm_rank ON c_proposal_members(proposal_id, rank)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_cpm_grank ON c_proposal_members(proposal_id, grank)")
+    # v3.0: 確定の区別（見た／まとめて）、キャラの ★ と見本の洗い直し、（v3.1）その他の人
+    _add_cols(con, "c_assign", {"how": "TEXT"})
+    _add_cols(con, "c_characters", {"star": "INTEGER DEFAULT 0", "audit": "TEXT", "audit_at": "REAL"})
+    _add_cols(con, "c_instances", {"minor": "INTEGER DEFAULT 0"})
+    if not meta_get(con, "v3_migrated"):
+        # いまの確定は見たかどうかの記録がない。全部をいったん「まとめて」にし、
+        # 確定のあるキャラは「見本の洗い直し」が済むまで自動を止める（仕様 1.2）。
+        con.execute("UPDATE c_assign SET how='bulk' WHERE state='confirmed' AND how IS NULL")
+        con.execute("UPDATE c_characters SET audit='pending' WHERE audit IS NULL AND id IN "
+                    "(SELECT character_id FROM c_assign WHERE state='confirmed')")
+        meta_set(con, "v3_migrated", {"at": time.time(), "from": "2.5"})
     con.commit()
 
 
@@ -815,6 +927,11 @@ class Engine:
         self.calib: dict = {}
         self.gen = 0             # 人の操作があるたびに増える
         self.cache = DistCache()
+        self.graph = None        # 近所の表（judge.py）
+        self.best_ci = None      # 顔ごとのいちばん近いキャラ（注文の見立てに使う）
+        self.best_r = None
+        self.best_owner = None
+        self.lines = {}
 
     def ready(self) -> bool:
         return V.models_ready()["ready"]
@@ -966,7 +1083,20 @@ def calibrate(metric, base, store: Store, ex_parts: list, neg_parts: list, near:
 
 
 def classify_all(con, eng: Engine = None, progress=None, log=None) -> dict:
-    """確定していない全ての顔について、自動 / 確認待ち / 未分類 を決め直す。"""
+    """確定していない全ての顔について、自動 / 確認待ち / 未分類 を決め直す。
+    v3.0 から judge.py の決め方。設定 judge="v2" なら前の版の決め方（比べるとき用）。"""
+    eng = eng or ENGINE
+    try:
+        OR.refresh(con)
+    except Exception:
+        pass
+    if str(settings().get("judge") or "v3") == "v2":
+        return classify_v2(con, eng, progress=progress, log=log)
+    return J.classify(con, eng, progress=progress, log=log)
+
+
+def classify_v2(con, eng: Engine = None, progress=None, log=None) -> dict:
+    """前の版（v2.5）の決め方。確定ぜんぶを見本にし、公開値から厳しくする方向にだけ線を動かす。"""
     eng = eng or ENGINE
     t0 = time.time()
     eng.ensure(con, log=log)
@@ -1848,13 +1978,30 @@ def _hints(store: Store, members: list, img_words: dict, img_loras: dict) -> dic
 # 人の操作（すべて取り消せる）
 # --------------------------------------------------------------------------
 
-def _snapshot(con, instance_ids=(), char_ids=(), whole_chars=()) -> dict:
-    """操作の前の状態を写しておく。取り消しはこれを書き戻すだけ。"""
+ASSIGN_COLS = "instance_id,character_id,state,score,margin,reason,source,updated_at,how"
+CHAR_COLS = "id,name,note,words,created_at,star,audit,audit_at"
+
+
+def _snapshot(con, instance_ids=(), char_ids=(), whole_chars=(), order_sigs=(),
+              image_ids=()) -> dict:
+    """操作の前の状態を写しておく。取り消しはこれを書き戻すだけ。
+    （v3.0 から: 確定の区別 how、キャラの ★・洗い直し、決めた注文も戻す。v3.1: 絵ごとの直し）"""
     iids = sorted({int(x) for x in instance_ids})
     cids = sorted({int(x) for x in char_ids} | {int(x) for x in whole_chars})
     snap = {"iids": iids, "cids": cids, "whole": sorted({int(x) for x in whole_chars}),
-            "assign": [], "reject": [], "dismissed": [], "chars": []}
-    cols = "instance_id,character_id,state,score,margin,reason,source,updated_at"
+            "assign": [], "reject": [], "dismissed": [], "chars": [], "v": 3,
+            "orders": [], "order_sigs": sorted({str(x) for x in order_sigs}),
+            "minor": [], "image_fix": [], "images": sorted({int(x) for x in image_ids})}
+    for sig in snap["order_sigs"]:
+        r = con.execute("SELECT sig, chars, n, decided_at FROM c_orders WHERE sig=?", (sig,)).fetchone()
+        snap["orders"].append([sig, list(r) if r else None])
+    for ch in _chunks(iids):
+        snap["minor"] += [list(r) for r in con.execute(
+            f"SELECT id, minor FROM c_instances WHERE id IN ({_qm(len(ch))})", ch)]
+    for im in snap["images"]:
+        r = con.execute("SELECT image_id, allow_dupe FROM c_image_fix WHERE image_id=?", (im,)).fetchone()
+        snap["image_fix"].append([im, list(r) if r else None])
+    cols = ASSIGN_COLS
     for ch in _chunks(iids):
         snap["assign"] += [list(r) for r in con.execute(
             f"SELECT {cols} FROM c_assign WHERE instance_id IN ({_qm(len(ch))})", ch)]
@@ -1871,8 +2018,7 @@ def _snapshot(con, instance_ids=(), char_ids=(), whole_chars=()) -> dict:
         snap["reject"] += [list(r) for r in con.execute(
             "SELECT instance_id,character_id,created_at FROM c_reject WHERE character_id=?", (cid,))]
     for cid in cids:
-        r = con.execute("SELECT id,name,note,words,created_at FROM c_characters WHERE id=?",
-                        (cid,)).fetchone()
+        r = con.execute(f"SELECT {CHAR_COLS} FROM c_characters WHERE id=?", (cid,)).fetchone()
         snap["chars"].append([cid, list(r) if r else None])
     return snap
 
@@ -1908,13 +2054,25 @@ def undo_last(con) -> dict:
         for cid, row in snap["chars"]:
             con.execute("DELETE FROM c_characters WHERE id=?", (cid,))
             if row:
-                con.execute("INSERT INTO c_characters(id,name,note,words,created_at) "
-                            "VALUES(?,?,?,?,?)", row)
+                row = list(row) + [None] * (8 - len(row))      # 前の版の控え（列が 5 つ）
+                con.execute(f"INSERT INTO c_characters({CHAR_COLS}) VALUES(?,?,?,?,?,?,?,?)",
+                            [row[0], row[1], row[2], row[3], row[4], row[5] or 0, row[6], row[7]])
             else:
                 con.execute("DELETE FROM c_assign WHERE character_id=?", (cid,))
                 con.execute("DELETE FROM c_reject WHERE character_id=?", (cid,))
-        con.executemany("INSERT OR REPLACE INTO c_assign(instance_id,character_id,state,score,"
-                        "margin,reason,source,updated_at) VALUES(?,?,?,?,?,?,?,?)", snap["assign"])
+        for sig, row in snap.get("orders") or []:
+            con.execute("DELETE FROM c_orders WHERE sig=?", (sig,))
+            if row:
+                con.execute("INSERT INTO c_orders(sig,chars,n,decided_at) VALUES(?,?,?,?)", row)
+        for iid, mn in snap.get("minor") or []:
+            con.execute("UPDATE c_instances SET minor=? WHERE id=?", (mn, iid))
+        for im, row in snap.get("image_fix") or []:
+            con.execute("DELETE FROM c_image_fix WHERE image_id=?", (im,))
+            if row:
+                con.execute("INSERT INTO c_image_fix(image_id, allow_dupe) VALUES(?,?)", row)
+        arows = [list(r) + [None] * (9 - len(r)) for r in snap["assign"]]
+        con.executemany(f"INSERT OR REPLACE INTO c_assign({ASSIGN_COLS}) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", arows)
         con.executemany("INSERT OR REPLACE INTO c_reject(instance_id,character_id,created_at) "
                         "VALUES(?,?,?)", snap["reject"])
         con.executemany("INSERT OR REPLACE INTO c_dismissed(instance_id,created_at) VALUES(?,?)",
@@ -1954,6 +2112,8 @@ def act(con, kind: str, body: dict) -> dict:
     """画面からの操作。どれも 1 回の取り消しで元に戻る。"""
     now = time.time()
     ids = [int(x) for x in (body.get("ids") or [])]
+    if kind in SO.KINDS:
+        return SO.act(con, kind, body, now)
     if kind == "assign":
         # 名前を付けて確定（新しいキャラでも既存でもよい）。外した顔は否にする。
         confirm = [int(x) for x in (body.get("confirm") or ids)]
@@ -1967,7 +2127,7 @@ def act(con, kind: str, body: dict) -> dict:
             if new:
                 con.execute("INSERT INTO c_characters(id,name,created_at) VALUES(?,?,?)",
                             (cid, name, now))
-            _confirm(con, confirm, cid, now)
+            _confirm(con, confirm, cid, now, seen=body.get("seen", confirm))
             _reject(con, reject, cid, now)
             label = (f"「{_cname(con, cid)}」に {len(confirm)} 枚を確定"
                      + (f"・{len(reject)} 枚を否" if reject else ""))
@@ -1986,7 +2146,7 @@ def act(con, kind: str, body: dict) -> dict:
                 con.execute("INSERT INTO c_characters(id,name,created_at) VALUES(?,?,?)",
                             (cid, str(body["to"]["name"]).strip(), now))
             if kind == "confirm":
-                _confirm(con, ids, cid, now)
+                _confirm(con, ids, cid, now, seen=body.get("seen", ids))
                 label = f"「{_cname(con, cid)}」に {len(ids)} 枚を確定"
             elif kind == "reject":
                 _reject(con, ids, cid, now)
@@ -1998,7 +2158,7 @@ def act(con, kind: str, body: dict) -> dict:
                             f"SELECT instance_id, character_id FROM c_assign "
                             f"WHERE instance_id IN ({_qm(len(ch))})", ch):
                         src[iid] = c
-                _confirm(con, ids, cid, now)
+                _confirm(con, ids, cid, now, seen=body.get("seen", ids))
                 for iid, c in src.items():
                     if c != cid:
                         con.execute("INSERT OR IGNORE INTO c_reject(instance_id,character_id,"
@@ -2038,9 +2198,13 @@ def act(con, kind: str, body: dict) -> dict:
         if verb == "keep":
             cid = int(src.get("id"))
             snap = _snapshot(con, target + rej, [cid])
+            seen_k = [i for i in (body.get("seen") or []) if int(i) in set(target)]
             with con:
                 for ch in _chunks(target):
                     con.execute(f"UPDATE c_assign SET reason='見直し済み' WHERE state='confirmed' "
+                                f"AND instance_id IN ({_qm(len(ch))})", ch)
+                for ch in _chunks(seen_k):
+                    con.execute(f"UPDATE c_assign SET how='seen' WHERE state='confirmed' "
                                 f"AND instance_id IN ({_qm(len(ch))})", ch)
                 _reject(con, rej, cid, now)
                 label = (f"{len(target)} 枚を見直し済みにした"
@@ -2082,7 +2246,7 @@ def act(con, kind: str, body: dict) -> dict:
             if new:
                 con.execute("INSERT INTO c_characters(id,name,created_at) VALUES(?,?,?)",
                             (cid, str((body.get("to") or {}).get("name")).strip(), now))
-            _confirm(con, target, cid, now)
+            _confirm(con, target, cid, now, seen=body.get("seen") or [])
             _reject(con, rej, cid, now)
             label = (f"「{_cname(con, cid)}」に {len(target):,} 枚を確定"
                      + (f"・{len(rej):,} 枚を否" if rej else ""))
@@ -2105,13 +2269,13 @@ def act(con, kind: str, body: dict) -> dict:
         return {"ok": True, "label": label}
 
     if kind == "keep":
-        # 「浮いている」と出た確定の顔を、見直したうえで本人だとする
+        # 「浮いている」と出た確定の顔を、見直したうえで本人だとする（見たので「見た」にする）
         if not ids:
             return {"ok": False, "error": "顔が選ばれていません"}
         snap = _snapshot(con, ids)
         with con:
             for ch in _chunks(ids):
-                con.execute(f"UPDATE c_assign SET reason='見直し済み' WHERE state='confirmed' "
+                con.execute(f"UPDATE c_assign SET reason='見直し済み', how='seen' WHERE state='confirmed' "
                             f"AND instance_id IN ({_qm(len(ch))})", ch)
             label = f"{len(ids)} 枚を見直し済みにした"
             _record(con, kind, label, snap)
@@ -2204,10 +2368,19 @@ def _cname(con, cid: int) -> str:
     return r[0] if r else f"#{cid}"
 
 
-def _confirm(con, ids, cid, now):
+def _confirm(con, ids, cid, now, seen=None):
+    """確定する。seen（画面に出ていた顔）に入っている顔は「見た」、ほかは「まとめて」。
+    もう同じキャラに「見た」で確定している顔は「見た」のまま。"""
+    seen = set(int(x) for x in (seen or ()))
+    was_seen = set()
+    for ch in _chunks(ids):
+        was_seen |= {r[0] for r in con.execute(
+            f"SELECT instance_id FROM c_assign WHERE character_id=? AND state='confirmed' AND how='seen' "
+            f"AND instance_id IN ({_qm(len(ch))})", [cid] + list(ch))}
     con.executemany("INSERT OR REPLACE INTO c_assign(instance_id,character_id,state,score,margin,"
-                    "reason,source,updated_at) VALUES(?,?,'confirmed',NULL,NULL,NULL,'user',?)",
-                    [(i, cid, now) for i in ids])
+                    "reason,source,updated_at,how) VALUES(?,?,'confirmed',NULL,NULL,NULL,'user',?,?)",
+                    [(i, cid, now, "seen" if (int(i) in seen or int(i) in was_seen) else "bulk")
+                     for i in ids])
     for ch in _chunks(ids):
         con.execute(f"DELETE FROM c_reject WHERE character_id=? AND instance_id IN ({_qm(len(ch))})",
                     [cid] + ch)
@@ -2215,6 +2388,13 @@ def _confirm(con, ids, cid, now):
 
 
 def _reject(con, ids, cid, now):
+    # 入った理由の内訳のため、否にする前に機械がどう判定していたかを残す（機械の行だけ）
+    for ch in _chunks(ids):
+        con.executemany(
+            "INSERT OR REPLACE INTO c_reject_why(instance_id,character_id,state,reason,at) VALUES(?,?,?,?,?)",
+            [(r[0], cid, r[1], r[2], now) for r in con.execute(
+                f"SELECT instance_id, state, reason FROM c_assign WHERE character_id=? "
+                f"AND state IN ('auto','review') AND instance_id IN ({_qm(len(ch))})", [cid] + list(ch))])
     con.executemany("INSERT OR IGNORE INTO c_reject(instance_id,character_id,created_at) "
                     "VALUES(?,?,?)", [(i, cid, now) for i in ids])
     for ch in _chunks(ids):
@@ -2229,12 +2409,16 @@ def _reject(con, ids, cid, now):
 def list_characters(con) -> list[dict]:
     rows = {r["id"]: {"id": r["id"], "name": r["name"], "note": r["note"],
                       "words": r["words"], "confirmed": 0, "auto": 0, "review": 0,
-                      "outliers": 0, "rejected": 0, "cover": []}
-            for r in con.execute("SELECT id, name, note, words FROM c_characters")}
-    for cid, st, n in con.execute("SELECT character_id, state, COUNT(*) FROM c_assign "
-                                  "GROUP BY character_id, state"):
+                      "outliers": 0, "rejected": 0, "cover": [], "seen": 0, "bulk": 0,
+                      "star": bool(r["star"]), "audit": r["audit"]}
+            for r in con.execute("SELECT id, name, note, words, COALESCE(star,0) AS star, audit "
+                                 "FROM c_characters")}
+    for cid, st, how, n in con.execute("SELECT character_id, state, how, COUNT(*) FROM c_assign "
+                                       "GROUP BY character_id, state, how"):
         if cid in rows and st in rows[cid]:
-            rows[cid][st] = n
+            rows[cid][st] += n
+            if st == "confirmed":
+                rows[cid]["seen" if how == "seen" else "bulk"] += n
     for cid, n in con.execute("SELECT character_id, COUNT(*) FROM c_assign "
                               "WHERE state='confirmed' AND reason='浮いている' GROUP BY character_id"):
         if cid in rows:
@@ -2248,12 +2432,12 @@ def list_characters(con) -> list[dict]:
             "WHERE a.character_id=? AND a.state='confirmed' "
             "ORDER BY i.solo DESC, a.updated_at DESC LIMIT 4", (cid,))]
     out = list(rows.values())
-    out.sort(key=lambda r: -(r["confirmed"] + r["auto"]))
+    out.sort(key=lambda r: (not r["star"], -(r["confirmed"] + r["auto"])))
     return out
 
 
 _FACE_COLS = ("i.id AS instance_id, i.image_id, i.solo, i.x1, i.y1, i.x2, i.y2, "
-              "im.filename, im.mtime")
+              "im.filename, im.mtime, COALESCE(i.minor,0) AS minor")
 
 
 def faces_of(con, cid: int, state: str, order: str = "score", limit: int = 120,
@@ -2381,6 +2565,11 @@ ORDERS = {
     "proposal": ("group", "sus", "rep", "new", "old", "name"),
     "char": ("group", "far", "score", "new", "old", "name"),
     "unassigned": ("new", "old", "big", "name", "group"),
+    # v3.0
+    "audit": ("sus", "group", "new", "old"),          # 見本の洗い直し（怪しい順）
+    "sample": ("given",),                              # 抜き取り検査
+    "order": ("given", "group"),                       # 注文の顔
+    "minor": ("new", "old"),                           # （v3.1）その他の人
 }
 
 
@@ -2392,13 +2581,16 @@ def _src_norm(src: dict) -> dict:
     if order not in ORDERS[t]:
         order = ORDERS[t][0]
     out = {"type": t, "order": order}
-    if t in ("proposal", "char"):
+    if t in ("proposal", "char", "audit", "sample"):
         out["id"] = int(src.get("id"))
     if t == "char":
         st = str(src.get("state") or "confirmed")
-        out["state"] = st if st in ("confirmed", "auto", "review", "rejected", "outlier") else "confirmed"
+        out["state"] = st if st in ("confirmed", "auto", "review", "rejected", "outlier",
+                                    "seen", "bulk") else "confirmed"
     if t == "unassigned":
         out["dismissed"] = bool(src.get("dismissed"))
+    if t == "order":
+        out["sig"] = str(src.get("sig") or "")
     return out
 
 
@@ -2416,6 +2608,36 @@ def listing(con, src: dict, eng: Engine = None) -> dict:
     t, order = src["type"], src["order"]
     grp = None
     extra = None
+    if t in ("audit", "sample", "order", "minor"):
+        if t == "audit":
+            ids = np.array(SO.audit_sus_ids(con, eng, src["id"]), dtype=np.int64)
+            extra = np.arange(len(ids), dtype=np.float64)
+        elif t == "sample":
+            r = con.execute("SELECT ids FROM c_samples WHERE id=?", (src["id"],)).fetchone()
+            ids = np.array(json.loads(r[0]) if r else [], dtype=np.int64)
+        elif t == "order":
+            ids = np.array(OR.order_faces(con, src["sig"]), dtype=np.int64)
+            extra = np.arange(len(ids), dtype=np.float64)
+        else:
+            ids = np.array([r[0] for r in con.execute(
+                "SELECT ci.id FROM c_instances ci JOIN images im ON im.id=ci.image_id "
+                "WHERE COALESCE(ci.minor,0) IN (1,3) ORDER BY im.mtime " + ("ASC" if order == "old" else "DESC"))],
+                dtype=np.int64)
+        if t == "audit" and order in ("new", "old"):
+            mt = {r[0]: r[1] for ch in _chunks(ids.tolist()) for r in con.execute(
+                f"SELECT ci.id, im.mtime FROM c_instances ci JOIN images im ON im.id=ci.image_id "
+                f"WHERE ci.id IN ({_qm(len(ch))})", ch)}
+            ids = np.array(sorted(ids.tolist(), key=lambda i: mt.get(i, 0), reverse=(order == "new")),
+                           dtype=np.int64)
+        if order == "group" and len(ids):
+            ids, grp = _group_ids(con, eng, ids, extra)
+        res = {"ids": ids, "grp": grp, "src": src,
+               "n_groups": int(grp.max()) + 1 if grp is not None and len(grp) else 0}
+        with _LIST_LOCK:
+            _LIST_CACHE[key] = (token, res)
+            while len(_LIST_CACHE) > 12:
+                _LIST_CACHE.pop(next(iter(_LIST_CACHE)))
+        return res
     if t == "proposal" and order == "group":
         if con.execute("SELECT 1 FROM c_proposal_members WHERE proposal_id=? AND grp IS NULL LIMIT 1",
                        (src["id"],)).fetchone():
@@ -2447,12 +2669,13 @@ def listing(con, src: dict, eng: Engine = None) -> dict:
                 score_col, upd = "NULL", "r.created_at"
             else:
                 cond = ("a.state='confirmed' AND a.reason='浮いている'" if st == "outlier"
+                        else "a.state='confirmed' AND COALESCE(a.how,'bulk')=?" if st in ("seen", "bulk")
                         else "a.state=?")
                 base = ("FROM c_assign a JOIN c_instances i ON i.id=a.instance_id "
                         f"JOIN images im ON im.id=i.image_id WHERE a.character_id=? AND {cond}")
                 args = [src["id"]] + ([] if st == "outlier" else [st])
                 score_col, upd = "a.score", "a.updated_at"
-            ods = {"score": (f"i.solo DESC, {upd} DESC, i.id DESC" if st in ("confirmed", "rejected")
+            ods = {"score": (f"i.solo DESC, {upd} DESC, i.id DESC" if st in ("confirmed", "rejected", "seen", "bulk")
                              else f"{score_col} ASC, i.id DESC"),
                    "far": f"{score_col} DESC, i.id DESC", "group": f"{score_col} ASC, i.id DESC",
                    "new": "im.mtime DESC, i.id DESC", "old": "im.mtime ASC, i.id ASC",
@@ -2538,7 +2761,7 @@ def _face_rows(con, ids) -> dict:
     out = {}
     for ch in _chunks([int(x) for x in ids]):
         for r in con.execute(
-                f"SELECT {_FACE_COLS}, a.state, a.score, a.reason, a.character_id "
+                f"SELECT {_FACE_COLS}, a.state, a.score, a.reason, a.character_id, a.how "
                 f"FROM c_instances i JOIN images im ON im.id=i.image_id "
                 f"LEFT JOIN c_assign a ON a.instance_id=i.id WHERE i.id IN ({_qm(len(ch))})", ch):
             out[r["instance_id"]] = dict(r)
@@ -2705,6 +2928,32 @@ def character_profile(con, cid: int) -> list[dict]:
     return out
 
 
+def character_traits(con, cid: int, eng: Engine = None) -> list[dict]:
+    """絵から読んだ「ふだんの特徴」（見本＝見た確定の多数派。見本が少なければ確定ぜんぶ）。"""
+    eng = eng or ENGINE
+    try:
+        eng.ensure(con)
+    except Exception:
+        return []
+    store = eng.store
+    if store is None or not len(store.ids):
+        return []
+    rows = [store.pos[i] for (i,) in con.execute(
+        "SELECT instance_id FROM c_assign WHERE character_id=? AND state='confirmed' AND how='seen'", (cid,))
+        if i in store.pos]
+    if len(rows) < 8:
+        rows = [store.pos[i] for (i,) in con.execute(
+            "SELECT instance_id FROM c_assign WHERE character_id=? AND state='confirmed'", (cid,))
+            if i in store.pos]
+    if not rows:
+        return []
+    tsig = TR.Table.signature(con)
+    tc = getattr(eng, "_traits", None)
+    if tc is None or tc[0] is not store or tc[1] != tsig:
+        eng._traits = (store, tsig, TR.Table.load(con, store))
+    return TR.profile_labels(TR.profile(eng._traits[2], np.asarray(rows, dtype=np.int64)))
+
+
 def instance_detail(con, iid: int, eng: Engine = None) -> dict:
     eng = eng or ENGINE
     r = con.execute(f"SELECT {_FACE_COLS}, i.score AS det FROM c_instances i "
@@ -2721,6 +2970,19 @@ def instance_detail(con, iid: int, eng: Engine = None) -> dict:
         "WHERE r.instance_id=?", (iid,))]
     w = con.execute("SELECT words FROM c_analysis WHERE image_id=?", (d["image_id"],)).fetchone()
     d["words"] = words_label(json.loads(w[0])) if w and w[0] else []
+    t = con.execute("SELECT data FROM c_traits WHERE instance_id=? AND model=?", (iid, TR.MODEL_TAG)).fetchone()
+    d["traits"] = TR.face_labels(json.loads(t[0])) if t and t[0] else None
+    try:
+        d["order"] = OR.provenance_of_image(con, d["image_id"])
+    except Exception:
+        d["order"] = None
+    lin = con.execute("SELECT to_chara FROM lineage WHERE image_id=? AND kind='source'", (d["image_id"],)).fetchone()
+    d["lineage_to"] = lin[0] if lin else None
+    mn = con.execute("SELECT COALESCE(minor,0) FROM c_instances WHERE id=?", (iid,)).fetchone()
+    d["minor"] = int(mn[0]) if mn else 0
+    if a:
+        h = con.execute("SELECT how FROM c_assign WHERE instance_id=?", (iid,)).fetchone()
+        d["assign"]["how"] = h[0] if h else None
     d["near"] = []
     try:
         if eng.store is not None and iid in eng.store.pos:
@@ -2780,7 +3042,34 @@ def status(con) -> dict:
         "full_done": bool(meta_get(con, "chara_full_done")),
         "last_action": last_action(con),
         "jobs": {"analysis": JOB_ANALYSIS.snapshot(), "engine": JOB_ENGINE.snapshot()},
+        # v3.0
+        "tagger": {"ready": V.tagger_ready(), "env": env.get("tagger"),
+                   "approx_mb": V.MODELS["tagger"]["approx_mb"]},
+        "traits": q1("SELECT COUNT(*) FROM c_traits WHERE model=?", (TR.MODEL_TAG,)),
+        "graph": _graph_state(),
+        "audit_pending": q1("SELECT COUNT(*) FROM c_characters WHERE audit='pending'"),
+        "stars": q1("SELECT COUNT(*) FROM c_characters WHERE star=1"),
+        "seen": q1("SELECT COUNT(*) FROM c_assign WHERE state='confirmed' AND how='seen'"),
+        "orders": _orders_count(con),
+        "minor": q1("SELECT COUNT(*) FROM c_instances WHERE COALESCE(minor,0) IN (1,3)"),
+        "extras": meta_get(con, "chara_extras"),
+        "last_diag": meta_get(con, "chara_last_diag"),
     }
+
+
+def _graph_state() -> dict:
+    p = DATA_DIR / "knn.npz"
+    return {"file": p.exists(), "size_mb": round(p.stat().st_size / 1e6, 1) if p.exists() else 0,
+            "loaded": ENGINE.graph is not None}
+
+
+def _orders_count(con) -> dict:
+    try:
+        r = con.execute("SELECT COUNT(DISTINCT sig), COUNT(*) FROM c_image_order WHERE sig IS NOT NULL").fetchone()
+        d = con.execute("SELECT COUNT(*) FROM c_orders").fetchone()[0]
+        return {"orders": r[0], "images": r[1], "decided": d}
+    except Exception:
+        return {}
 
 
 # --------------------------------------------------------------------------
@@ -3657,12 +3946,149 @@ def _analysis_then_engine(kind: str, fn, *args, **kw):
     ENGINE.invalidate()
     if kind == "analyze" and not (res or {}).get("stopped"):
         con = connect()
-        if not _analysis_targets(con):
+        full = not _analysis_targets(con)
+        if full:
             meta_set(con, "chara_full_done", True)
             con.commit()
         con.close()
+        if full and settings().get("auto_traits", True):
+            # v3.0: 続けて、近所の表と絵から読む特徴（足りない分だけ）
+            try:
+                res = dict(res or {})
+                res["extras"] = run_extras(progress=kw.get("progress"), stop=kw.get("stop"))
+            except Exception as e:
+                res["extras"] = {"error": f"{type(e).__name__}: {e}"}
     request_engine(proposals=True, delay=0.2)
+    if kind in ("extras", "traits", "graph"):
+        # 回している間に台帳へ新しい絵が来ていれば、続けて解析する
+        t = threading.Timer(2.0, maybe_auto_analyze)
+        t.daemon = True
+        t.start()
     return res
+
+
+def run_extras(progress=None, stop=None, log=None, traits: bool = True, graph: bool = True) -> dict:
+    """v3.0 の解析の追加分（裏で回り、止めても続きから）。
+      1. 近所の表（全部の顔の近い順 30 枚。名前に依らないので、顔が増えた分だけ足す）
+      2. 絵から読む特徴（タグ読み。モデルが無ければ取りに行く）
+      3. （v3.1）参照画像の控えに写っている子"""
+    out = {"at": time.time()}
+    con = connect()
+    try:
+        if graph:
+            t0 = time.time()
+            try:
+                g = J.ensure_graph(con, ENGINE, progress=progress, stop=stop)
+                out["graph"] = {"ok": g is not None, "s": round(time.time() - t0, 1)}
+            except InterruptedError:
+                out["graph"] = {"stopped": True}
+                out["stopped"] = True
+                return out
+        if traits and not (stop is not None and stop.is_set()):
+            out["traits"] = TR.run(connect, progress=progress, stop=stop, log=log)
+            ENGINE._traits = None
+        if not (stop is not None and stop.is_set()):
+            try:
+                out["refs"] = analyze_refs(progress=progress, stop=stop)
+            except Exception as e:
+                out["refs"] = {"error": f"{type(e).__name__}: {e}"}
+        meta_set(con, "chara_extras", {k: v for k, v in out.items()})
+        con.commit()
+    finally:
+        con.close()
+    return out
+
+
+def analyze_refs(progress=None, stop=None) -> dict:
+    """台帳の絵とつながっていない参照画像の控え（data/refs）の顔を解析しておく（v3.1。いるはずの子に使う）。"""
+    con = connect()
+    try:
+        rows = con.execute("SELECT f.sha, f.ext FROM ref_files f WHERE f.src_image_id IS NULL AND NOT EXISTS "
+                           "(SELECT 1 FROM c_ref_faces c WHERE c.sha=f.sha)").fetchall()
+    except Exception:
+        con.close()
+        return {"n": 0}
+    if not rows:
+        con.close()
+        return {"n": 0}
+    st = settings()
+    device = st.get("device") or V.load_env().get("device") or "cpu"
+    det = V.HeadDetector(device, conf=float(st.get("det_conf") or 0.4))
+    ccip = V.CCIP(device)
+    n = 0
+    for k, r in enumerate(rows):
+        if stop is not None and stop.is_set():
+            break
+        fp = DATA_DIR / "refs" / r["sha"][:2] / f"{r['sha']}{r['ext'] or '.png'}"
+        if not fp.exists():
+            con.execute("INSERT OR REPLACE INTO c_ref_faces(sha, idx, vec) VALUES(?,?,NULL)", (r["sha"], -1))
+            continue
+        try:
+            im = V.load_rgb(Image.open(fp))
+        except Exception:
+            con.execute("INSERT OR REPLACE INTO c_ref_faces(sha, idx, vec) VALUES(?,?,NULL)", (r["sha"], -1))
+            continue
+        W, H = im.size
+        heads = [(b, sc) for b, sc in det.detect(im) if min(b[2] - b[0], b[3] - b[1]) >= 32]
+        if len(heads) != 1:                # 1 人の参照画像だけ使う（何人もいると、どの子か決められない）
+            con.execute("INSERT OR REPLACE INTO c_ref_faces(sha, idx, vec) VALUES(?,?,NULL)", (r["sha"], -1))
+            continue
+        box = heads[0][0]
+        f = ccip.features(np.stack([V.ccip_prepare(im.crop(V.upper_body_box(box, W, H)))]))[0]
+        con.execute("INSERT OR REPLACE INTO c_ref_faces(sha, idx, vec) VALUES(?,?,?)",
+                    (r["sha"], 0, vec_to_blob(f)))
+        n += 1
+        if progress:
+            progress("参照画像の控え", k + 1, len(rows))
+    con.commit()
+    con.close()
+    return {"n": n, "files": len(rows)}
+
+
+def label_ref_faces(con, eng: Engine = None) -> int:
+    """参照画像の控えの顔に、いちばん近い子を付ける（見本までの近さが自動の線の内側のときだけ）。"""
+    eng = eng or ENGINE
+    rows = con.execute("SELECT sha, idx, vec FROM c_ref_faces WHERE vec IS NOT NULL").fetchall()
+    if not rows or eng.store is None:
+        return 0
+    store, metric = eng.store, eng.metric
+    best = {}
+    X = metric.prep(np.stack([blob_to_vec(r[2]) for r in rows]))
+    lines = (meta_get(con, "judge_lines") or {}).get("per") or {}
+    for cid, in con.execute("SELECT id FROM c_characters WHERE COALESCE(audit,'')<>'pending'"):
+        ps = [store.pos[i] for (i,) in con.execute(
+            "SELECT instance_id FROM c_assign WHERE character_id=? AND state='confirmed' AND how='seen' "
+            "LIMIT 2000", (cid,)) if i in store.pos]
+        if len(ps) < 3:
+            continue
+        D = metric.diff(X, store.rows(ps))
+        r3 = _robust(D, 3)
+        t = (lines.get(str(cid)) or {}).get("auto") or eng.base["auto"]
+        for k, v in enumerate(r3):
+            if v <= t and (k not in best or v < best[k][1]):
+                best[k] = (cid, float(v))
+    with con:
+        con.execute("UPDATE c_ref_faces SET character_id=NULL, score=NULL")
+        for k, (cid, v) in best.items():
+            con.execute("UPDATE c_ref_faces SET character_id=?, score=? WHERE sha=? AND idx=?",
+                        (cid, v, rows[k][0], rows[k][1]))
+    return len(best)
+
+
+def run_diagnosis(progress=None) -> dict:
+    con = connect()
+    try:
+        ENGINE.ensure(con)
+        rep = J.diagnosis(con, ENGINE, progress=progress)
+        summ = {"path": rep.get("path"), "at": time.time(),
+                "total": {m: v["total"] for m, v in rep["scorecard"]["modes"].items()},
+                "breakdown": rep["reject_breakdown"].get("stopped_by"),
+                "v2_auto": rep["reject_breakdown"].get("v2_auto"), "labels": rep["scorecard"]["labels"]}
+        meta_set(con, "chara_last_diag", summ)
+        con.commit()
+        return summ
+    finally:
+        con.close()
 
 
 def start_job(kind: str, **kw) -> dict:
@@ -3694,13 +4120,20 @@ def start_job(kind: str, **kw) -> dict:
     elif kind == "selftest":
         ok = JOB_ANALYSIS.start("selftest", V.selftest, settings().get("device"),
                                 log=lambda *a: None)
+    elif kind in ("extras", "traits", "graph"):
+        ok = JOB_ANALYSIS.start(kind, _analysis_then_engine, kind, run_extras,
+                                progress=JOB_ANALYSIS.progress, stop=JOB_ANALYSIS.cancel,
+                                traits=kind != "graph", graph=kind != "traits")
+    elif kind == "diag":
+        ok = JOB_ANALYSIS.start("diag", run_diagnosis, progress=JOB_ANALYSIS.progress)
     else:
         return {"ok": False, "error": f"知らない処理です: {kind}"}
     return {"ok": ok, "error": None if ok else "ほかの処理が動いています"}
 
 
 def maybe_auto_analyze() -> bool:
-    """台帳を更新したあと、新しい絵があれば自動で解析する（全件解析を一度済ませてから）。"""
+    """台帳を更新したあと、新しい絵があれば自動で解析する（全件解析を一度済ませてから）。
+    v3.0: 新しい絵が無くても、近所の表・絵から読む特徴が足りなければ、その分だけ裏で回す。"""
     if not ENGINE.ready() or not settings().get("auto_analyze", True):
         return False
     con = connect()
@@ -3708,6 +4141,10 @@ def maybe_auto_analyze() -> bool:
         if not meta_get(con, "chara_full_done"):
             return False
         if not _analysis_targets(con):
+            need_extra = settings().get("auto_traits", True) and (
+                TR.count_missing(con) > 0 or not (DATA_DIR / "knn.npz").exists())
+            if need_extra and con.execute("SELECT COUNT(*) FROM c_instances").fetchone()[0]:
+                return start_job("extras").get("ok", False)
             return False
     finally:
         con.close()
@@ -3727,8 +4164,14 @@ def setup_all(progress=None, log=print) -> dict:
         if progress:
             progress(f"取得中 {name}", done, total or 1)
 
-    fm = V.fetch_models(progress=prog, log=log)
+    fm = V.fetch_models(progress=prog, log=log, keys=V.CORE_MODELS)
     res["models"] = fm
+    if fm["ok"]:
+        # 特徴の読み取り（v3.0）。取れなくても顔の判定は使える（あとで裏の仕事がもう一度取りに行く）
+        try:
+            res["tagger_fetch"] = V.fetch_models(progress=prog, log=log, keys=("tagger",))
+        except Exception as e:
+            res["tagger_fetch"] = {"ok": False, "error": str(e)}
     if not fm["ok"]:
         res["ok"] = False
         res["error"] = ("モデルを取得できませんでした。回線を確かめてから、もう一度「準備する」を"
@@ -3762,7 +4205,7 @@ def cmd_setup(args) -> int:
         print(f"  !! ONNX Runtime を読み込めません: {e}")
         return 1
     print()
-    print("  1/2 モデルを取得します（初回のみ、約 200MB）")
+    print("  1/2 モデルを取得します（初回のみ、約 670MB。顔の判定 200MB と、絵から特徴を読む 470MB）")
     last = [0.0]
 
     def prog(stage, done, total):
@@ -3819,6 +4262,31 @@ def cmd_classify(args) -> int:
     return 0
 
 
+def cmd_bench(args) -> int:
+    """診断（数字だけのレポート）を data/診断_日付.json に書き出す。作るセッションに貼って調整に使う。"""
+    print(f"[想起] 診断  版 {VERSION}")
+    con = connect()
+    ENGINE.ensure(con)
+    if args.graph:
+        J.ensure_graph(con, ENGINE, progress=_bar)
+        print()
+    rep = J.diagnosis(con, ENGINE, progress=_bar)
+    con.close()
+    print()
+    sc = rep["scorecard"]
+    print(f"  答えにした確定: {'見た確定だけ' if sc['labels'] == 'seen' else '確定ぜんぶ（洗い直しの前）'}")
+    for m, lab in J.MODES:
+        t = sc["modes"].get(m, {}).get("total") or {}
+        print(f"  {lab:<36} 混入 {t.get('mix', 0) * 100:5.1f}%  取りこぼし "
+              + (f"{t['miss'] * 100:5.1f}%" if t.get("miss") is not None else "  —  "))
+    rb = rep["reject_breakdown"]
+    print(f"  否にした組 {rb.get('pairs', 0):,}（前の版なら自動に入る {rb.get('v2_auto', 0):,}）")
+    for k, v in (rb.get("stopped_by") or {}).items():
+        print(f"    {k}: {v:,}")
+    print(f"  → {rep['path']}")
+    return 0
+
+
 def cmd_selftest(args) -> int:
     r = V.selftest(settings().get("device"))
     print(json.dumps(r, ensure_ascii=False, indent=1))
@@ -3855,6 +4323,9 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_preview)
     sub.add_parser("analyze", help="全件を解析").set_defaults(func=cmd_analyze)
     sub.add_parser("classify", help="判定と候補をやり直す").set_defaults(func=cmd_classify)
+    p = sub.add_parser("bench", help="診断（数字だけのレポート）を data に書き出す")
+    p.add_argument("--graph", action="store_true", help="近所の表が無ければ作ってから測る")
+    p.set_defaults(func=cmd_bench)
     p = sub.add_parser("export", help="LoRA 学習データ / 設定シートを書き出す")
     p.add_argument("--mode", choices=("sheet", "lora", "both"), default="both")
     p.add_argument("--out")

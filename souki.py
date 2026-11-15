@@ -18,6 +18,7 @@ ComfyUI が出力した PNG に埋め込まれている API 形式ワークフ�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import math
@@ -47,7 +48,7 @@ except ImportError:
     sys.stderr.write("Pillow が必要です:  pip install Pillow\n")
     raise
 
-VERSION = "2.5.0"
+VERSION = "3.0.0"
 APP_NAME = "想起"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -221,6 +222,11 @@ def connect(readonly: bool = False) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(SCHEMA)
+    # v3.0: 注文の鍵（同じ注文＝同じキャラの窓（無ければポジティブ）と LoRA）
+    if "order_key" not in {r[1] for r in con.execute("PRAGMA table_info(images)")}:
+        con.execute("ALTER TABLE images ADD COLUMN order_key TEXT")
+        con.commit()
+    con.execute("CREATE INDEX IF NOT EXISTS ix_images_order ON images(order_key)")
     return con
 
 
@@ -729,6 +735,9 @@ def extract_workflow_info(prompt: dict, filename: str | None = None) -> dict:
     rd = read_prompts(prompt, filename)
     if rd["positive"]:
         info["positive"] = rd["positive"]
+    # 注文の比べ方: キャラの窓があれば、その窓だけ（服だけ違う絵は同じ注文）
+    chara_w = [x.get("text") or "" for x in rd["pos"] if x.get("role") == "chara"]
+    info["order_text"] = "\n".join(chara_w) if any(t.strip() for t in chara_w) else None
     if rd["negative"]:
         info["negative"] = rd["negative"]
 
@@ -749,6 +758,7 @@ def extract_workflow_info(prompt: dict, filename: str | None = None) -> dict:
             info["positive"] = texts[0][1]
     info["prose"] = bool(rd["prose"] or looks_like_prose(info["positive"]))
     info["refs"] = find_ref_images(prompt)
+    info["order_key"] = order_key(info.get("order_text") or info["positive"], info["loras"])
 
     if info["seed"] is None:
         for nid, node in prompt.items():
@@ -763,6 +773,19 @@ def extract_workflow_info(prompt: dict, filename: str | None = None) -> dict:
                 break
 
     return info
+
+
+def order_key(text: str | None, loras: list) -> str | None:
+    """注文の鍵。ポジティブ（キャラの窓があれば窓だけ）と、使った LoRA（強さ 0 は除く）。
+    seed・枚数・保存名は見ない。参照画像の中身は、キャラ帳（orders.py）が足して注文の署名にする。"""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not t:
+        return None
+    names = sorted({str(l.get("name")) for l in (loras or [])
+                    if l.get("name") and not (isinstance(l.get("strength"), (int, float))
+                                              and abs(float(l["strength"])) < 0.05)})
+    h = hashlib.sha1((t + "\n" + "|".join(names)).encode("utf-8")).hexdigest()
+    return h[:24]
 
 
 # --- 参照画像（Qwen-Image 2.1 などの image_1, image_2 …） --------------------
@@ -955,7 +978,7 @@ def scan_file(path: Path, root: Path, want_thumb: bool) -> dict | None:
         "prompt_json": None, "workflow_json": None,
         "node_types": None, "model_files": None,
         "loras": [], "tags": [], "refs": [], "lineage": [], "_thumb": None,
-        "indexed_at": time.time(),
+        "indexed_at": time.time(), "order_key": None,
     }
     if rec["folder"] == ".":
         rec["folder"] = ""
@@ -991,6 +1014,7 @@ def scan_file(path: Path, root: Path, want_thumb: bool) -> dict | None:
             # 文章で書いたプロンプトはタグ一覧に入れない（検索欄では探せる）
             rec["tags"] = [] if info["prose"] else normalize_tags(info["positive"])
             rec["refs"] = info["refs"]
+            rec["order_key"] = info["order_key"]
     return rec
 
 
@@ -1003,7 +1027,7 @@ INSERT_COLS = [
     "width", "height", "dhash", "has_api", "has_ui", "checkpoint",
     "positive", "negative", "sampler", "scheduler", "steps", "cfg",
     "seed", "prompt_json", "workflow_json", "node_types", "model_files",
-    "indexed_at",
+    "indexed_at", "order_key",
 ]
 
 
@@ -1534,7 +1558,7 @@ def made_here(image_id: int, limit: int = 80) -> list:
 # 台帳の読み直し（読み取り方を直した版で、保存してあるワークフローから）
 # --------------------------------------------------------------------------
 
-PARSE_VERSION = "2.5.0"      # 読み取り方を変えたら上げる。上がっていれば起動時に 1 回読み直す
+PARSE_VERSION = "3.0.0"      # 読み取り方を変えたら上げる。上がっていれば起動時に 1 回読み直す
 
 
 def reparse_ledger(progress=None, force: bool = False) -> dict:
@@ -1552,7 +1576,7 @@ def reparse_ledger(progress=None, force: bool = False) -> dict:
         last, changed = 0, []
         while True:
             rows = list(cur.execute(
-                "SELECT id, filename, prompt_json, positive, negative FROM images "
+                "SELECT id, filename, prompt_json, positive, negative, order_key FROM images "
                 "WHERE prompt_json IS NOT NULL AND id>? ORDER BY id LIMIT 500", (last,)))
             if not rows:
                 break
@@ -1564,6 +1588,9 @@ def reparse_ledger(progress=None, force: bool = False) -> dict:
                 except Exception:
                     continue
                 write_refs(cur, r["id"], info["refs"])
+                if info["order_key"] != r["order_key"]:
+                    # v3.0 から: 注文の鍵（キャラ帳の「注文で仕分ける」）
+                    cur.execute("UPDATE images SET order_key=? WHERE id=?", (info["order_key"], r["id"]))
                 if any(is_power_lora(c) for c in info["node_types"]):
                     # v2.5.0 から Power Lora Loader の LoRA も台帳に載せる
                     cur.execute("DELETE FROM loras WHERE image_id=?", (r["id"],))
@@ -1993,16 +2020,25 @@ def api_facets() -> dict:
     tot = q("SELECT COUNT(*) AS n, SUM(has_api) AS api FROM images")[0]
     last = q("SELECT val FROM meta WHERE key='last_index'")
     try:
-        # 確定と自動の絵を数える。確認待ちはまだ本人か分からないので入れない。
-        ch = q("SELECT c.name AS v, c.name AS label, COUNT(DISTINCT i.image_id) AS n "
+        # ★ の子は確定だけ、ほかの子は確定と自動を数える。確認待ちはまだ本人か分からないので入れない。
+        ch = q("SELECT c.name AS v, c.name AS label, COALESCE(c.star,0) AS star, "
+               "COUNT(DISTINCT i.image_id) AS n "
                "FROM c_characters c JOIN c_assign a ON a.character_id=c.id "
-               "AND a.state IN ('confirmed','auto') "
+               "AND (a.state='confirmed' OR (a.state='auto' AND COALESCE(c.star,0)=0)) "
                "JOIN c_instances i ON i.id=a.instance_id "
-               "GROUP BY c.id ORDER BY n DESC LIMIT 60")
+               "GROUP BY c.id ORDER BY star DESC, n DESC LIMIT 60")
+        for r in ch:
+            if r["star"]:
+                r["label"] = "★ " + r["label"]
+        hd = q("SELECT CASE WHEN n>=3 THEN '3' ELSE CAST(n AS TEXT) END AS v, COUNT(*) AS n FROM "
+               "(SELECT image_id, COUNT(*) AS n FROM c_instances WHERE COALESCE(minor,0) IN (0,2) "
+               "GROUP BY image_id) GROUP BY v ORDER BY v")
+        for r in hd:
+            r["label"] = {"1": "1 人", "2": "2 人", "3": "3 人以上"}.get(r["v"], r["v"])
     except Exception:
-        ch = []
+        ch, hd = [], []
     return {
-        "characters": ch,
+        "characters": ch, "heads": hd,
         "checkpoints": ck, "loras": lo, "tags": tg, "folders": fo,
         "total": tot["n"] or 0, "with_api": tot["api"] or 0,
         "last_index": float(last[0]["val"]) if last else None,
@@ -2035,13 +2071,31 @@ def build_where(p: dict) -> tuple:
     for tag in multi("nottag"):
         where.append("NOT EXISTS (SELECT 1 FROM tags t WHERE t.image_id=i.id AND t.tag=?)")
         args.append(tag)
+    # キャラ: ★ の子は「確定だけ」、ほかの子は「確定＋自動」が初期値（v3.0）。
+    # chara_mode = "auto"（★ の子も自動を含める）/ "maybe"（確認待ち＝たぶん も含める）
+    # 何人か選ぶと「全員が写っている絵」（一緒に写っている子）
+    mode = str(p.get("chara_mode") or "")
     for nm in multi("chara"):
+        star = 0
+        try:
+            r = STATE.rcon.execute("SELECT COALESCE(star,0) FROM c_characters WHERE name=?", (str(nm),)).fetchone()
+            star = int(r[0]) if r else 0
+        except Exception:
+            star = 0
+        states = ("'confirmed','auto','review'" if mode == "maybe"
+                  else "'confirmed','auto'" if (mode == "auto" or not star) else "'confirmed'")
         where.append("EXISTS (SELECT 1 FROM c_instances ci "
                      "JOIN c_assign a ON a.instance_id=ci.id "
-                     "AND a.state IN ('confirmed','auto') "
+                     f"AND a.state IN ({states}) "
                      "JOIN c_characters c ON c.id=a.character_id "
                      "WHERE ci.image_id=i.id AND c.name=?)")
         args.append(str(nm))
+    # 人数（v3.1）: その他の人を除いた頭の数
+    hd = str(p.get("heads") or "")
+    if hd in ("1", "2", "3"):
+        cmp = ">=3" if hd == "3" else f"={hd}"
+        where.append("(SELECT COUNT(*) FROM c_instances ch WHERE ch.image_id=i.id "
+                     f"AND COALESCE(ch.minor,0) IN (0,2)) {cmp}")
 
     # 期間。mtime は epoch 秒なので、境界を秒に直して比べる。
     df = _as_epoch(p.get("date_from"))
@@ -2227,6 +2281,11 @@ def api_detail(iid: int) -> dict:
     r["characters"] = image_characters(iid, order="lr")      # 左から順
     big = image_characters(iid)
     r["main_character"] = big[0] if big else None              # いちばん大きく写っている子
+    r["faces"] = image_faces(iid)                              # v3.0: 顔ごとの名前と確かさ（たぶん・その他の人）
+    try:
+        r["order"] = CHARA.OR.provenance_of_image(STATE.rcon, iid) if chara_ok() else None
+    except Exception:
+        r["order"] = None
     r["prose"] = bool(r.get("has_api")) and not r["tags"] and looks_like_prose(r.get("positive"))
     return r
 
@@ -2429,7 +2488,7 @@ CHARA = None
 CHARA_ERROR = None
 
 
-def fresh_bytecode(names=("vision", "chara")) -> None:
+def fresh_bytecode(names=("vision", "traits", "judge", "orders", "sorting", "multi", "chara")) -> None:
     """Python の控え（__pycache__ の .pyc）を、中身で確かめる形にしておく。
 
     Python はふつう、元のファイルの「日時と大きさ」が同じなら控えをそのまま使う。
@@ -2556,6 +2615,10 @@ def api_chara_settings(body: dict) -> dict:
     except RuntimeError as e:
         return {"ok": False, "error": str(e)}
     out = {"ok": True, "settings": s}
+    if any(k in patch for k in ("judge", "target_mix", "use_crowd", "use_traits", "use_learned",
+                                "crowd_k", "crowd_need", "minor_ratio")):
+        CHARA.ENGINE.cache.outl.clear()
+        CHARA.request_engine(delay=0.2)
     if "feature_variant" in patch and CHARA.feature_variant() != before:
         # 見方を変えたら、足りない特徴を取り足してから判定し直す
         CHARA.ENGINE.invalidate()
@@ -2563,6 +2626,36 @@ def api_chara_settings(body: dict) -> dict:
     elif "device" in patch:
         CHARA.ENGINE.invalidate()
     return out
+
+
+def api_chara_scorecard() -> dict:
+    """成績表（いまの判定で引いた線と、手持ちで測った見込み・抜き取り検査・診断の要約）。"""
+    err = _need_chara()
+    if err:
+        return err
+    con = STATE.rcon
+    lines = CHARA.meta_get(con, "judge_lines") or {}
+    calib = CHARA.meta_get(con, "chara_calib") or {}
+    chars = CHARA.list_characters(con)
+    samples = CHARA.SO.sample_list(con)
+    last = {}
+    for sm in samples:
+        if sm.get("done_at") and sm["character_id"] not in last:
+            last[sm["character_id"]] = sm
+    rows = []
+    for c in chars:
+        rec = (lines.get("per") or {}).get(str(c["id"])) or {}
+        rows.append({"id": c["id"], "name": c["name"], "star": c["star"], "audit": c["audit"],
+                     "seen": c["seen"], "bulk": c["bulk"], "auto": c["auto"], "review": c["review"],
+                     "rejected": c["rejected"], "line": rec.get("auto"), "mix": rec.get("mix"),
+                     "miss": rec.get("miss"), "measurable": rec.get("measurable"), "why": rec.get("why"),
+                     "n_pos": rec.get("n_pos"), "n_neg": rec.get("n_neg"), "learned": rec.get("learned"),
+                     "solo": rec.get("solo"), "multi": rec.get("multi"), "sample": last.get(c["id"])})
+    st = CHARA.settings()
+    return {"chars": rows, "at": lines.get("at"), "calib": calib,
+            "settings": {k: st.get(k) for k in ("judge", "target_mix", "use_crowd", "use_traits",
+                                                 "use_learned", "crowd_k", "crowd_need")},
+            "last_diag": CHARA.meta_get(con, "chara_last_diag"), "orders": CHARA._orders_count(con)}
 
 
 def api_chara_export(body: dict) -> dict:
@@ -3474,6 +3567,27 @@ def image_characters(image_id: int, order: str = "size") -> list:
     for r in rows:
         if r["name"] not in out:
             out.append(r["name"])
+    return out
+
+
+def image_faces(image_id: int) -> list:
+    """その絵の顔（左から）。名前と確かさ: 確定（見た／まとめて）・自動・たぶん（確認待ち）・その他の人。"""
+    if not chara_ok() or not chara_ready_tables():
+        return []
+    try:
+        rows = q("SELECT i.id, i.x1, COALESCE(i.minor,0) AS minor, a.state, a.how, c.name, COALESCE(c.star,0) AS star "
+                 "FROM c_instances i LEFT JOIN c_assign a ON a.instance_id=i.id "
+                 "LEFT JOIN c_characters c ON c.id=a.character_id WHERE i.image_id=? ORDER BY i.x1", (image_id,))
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        st = r["state"]
+        lab = ("その他の人" if r["minor"] in (1, 3) and not st else
+               {"confirmed": "確定" + ("（見た）" if r["how"] == "seen" else ""), "auto": "自動",
+                "review": "たぶん"}.get(st, "未分類"))
+        out.append({"instance_id": r["id"], "name": r["name"], "state": st, "label": lab,
+                    "star": bool(r["star"]), "minor": r["minor"]})
     return out
 
 
@@ -4768,7 +4882,15 @@ def maintenance() -> None:
 
 
 def start_maintenance_bg() -> None:
-    threading.Thread(target=maintenance, daemon=True, name="souki-maintenance").start()
+    def run():
+        maintenance()
+        # v3.0: 解析の追加分（近所の表・絵から読む特徴）が足りなければ、裏で回す（全件の解析を済ませた人だけ）
+        try:
+            if chara_ok() and chara_ready_tables():
+                CHARA.maybe_auto_analyze()
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True, name="souki-maintenance").start()
 
 
 def start_index_bg(dirs: list[str], full: bool) -> bool:
@@ -4999,6 +5121,39 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(CHARA.instance_detail(con, int(path.rsplit("/", 1)[1])))
                 if path.startswith("/api/chara/lora/"):
                     return self._json(api_chara_lora_get(int(path.rsplit("/", 1)[1])))
+                # --- v3.0 / v3.1 ---
+                if path in ("/api/chara/orders", "/api/chara/progress", "/api/chara/next") or \
+                        path.startswith(("/api/chara/progress/", "/api/chara/next/")):
+                    with STATE.wlock:
+                        CHARA.OR.refresh(STATE.con)       # 絵ごとの注文（台帳が変わったときだけ作り直す）
+                if path == "/api/chara/scorecard":
+                    return self._json(api_chara_scorecard())
+                if path == "/api/chara/orders":
+                    cid = qs.get("character")
+                    return self._json(CHARA.OR.page(
+                        con, CHARA.ENGINE, cid=int(cid) if cid else None, offset=off,
+                        limit=int(qs.get("limit", 20) or 20), include_done=qs.get("done") in ("1", "true"),
+                        multi=qs.get("multi") in ("1", "true")))
+                if path == "/api/chara/audit_queue":
+                    return self._json({"queue": CHARA.SO.audit_queue(con)})
+                if path.startswith("/api/chara/audit/"):
+                    return self._json(CHARA.SO.audit_info(con, CHARA.ENGINE, int(path.rsplit("/", 1)[1])))
+                if path.startswith("/api/chara/progress/"):
+                    return self._json(CHARA.SO.progress(con, CHARA.ENGINE, int(path.rsplit("/", 1)[1])))
+                if path.startswith("/api/chara/next/"):
+                    return self._json(CHARA.SO.next_item(con, CHARA.ENGINE, int(path.rsplit("/", 1)[1])))
+                if path == "/api/chara/samples":
+                    cid = qs.get("character")
+                    return self._json({"samples": CHARA.SO.sample_list(con, int(cid) if cid else None)})
+                if path == "/api/chara/images":
+                    cid = qs.get("character")
+                    return self._json(CHARA.MU.image_list(
+                        con, int(cid) if cid else None, str(qs.get("state", "open")), off,
+                        int(qs.get("limit", 30) or 30)))
+                if path.startswith("/api/chara/image/"):
+                    return self._json(CHARA.MU.image_faces(con, int(path.rsplit("/", 1)[1])))
+                if path.startswith("/api/chara/together/"):
+                    return self._json({"together": CHARA.MU.together(con, int(path.rsplit("/", 1)[1]))})
                 if path.startswith("/api/chara/sheet/"):
                     cid = int(path.rsplit("/", 1)[1])
                     sh = CHARA.character_sheet(con, cid)
@@ -5006,6 +5161,10 @@ class Handler(BaseHTTPRequestHandler):
                     if nm:
                         sh["identity"] = identity_tags(nm[0]["name"])
                         sh["profile"] = _profile_words(cid)
+                        try:
+                            sh["traits"] = CHARA.character_traits(con, cid)
+                        except Exception:
+                            sh["traits"] = []
                     return self._json(sh)
                 return self._send(404, b"not found", "text/plain")
 
@@ -5215,6 +5374,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api_chara_settings(body))
             if u.path == "/api/chara/export":
                 return self._json(api_chara_export(body))
+            if u.path == "/api/chara/sample/new":
+                err = _need_chara()
+                if err:
+                    return self._json(err)
+                with STATE.wlock:
+                    return self._json(CHARA.SO.sample_new(STATE.con, int(body.get("id")), int(body.get("n") or 50)))
             if u.path == "/api/chara/olddata/delete":
                 return self._json(api_old_data_delete())
             if u.path == "/api/settings":

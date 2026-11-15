@@ -102,7 +102,38 @@ const fail = (m) => { console.error("NG: " + m); process.exitCode = 1; };
   await page.goto(`${base}/?image=${ids["標準_00001_.png"]}`);
   await page.waitForSelector("#drawer.open", { timeout: 15000 });
 
+  // 10. v3.0: 台帳の人数の絞り込みと、写っている子（左から）
+  await page.goto(`${base}/?image=${ids["2025-3-14illuだれか_00001_.png"]}`);
+  await page.waitForSelector("#drawer.open", { timeout: 15000 });
+  await page.waitForSelector(".faces .frow", { timeout: 15000 });
+  const fn = await page.$$eval(".faces .frow .fn", (els) => els.map((e) => e.textContent));
+  if (fn.slice(0, 2).join(",") !== "ピナ,ルル") fail("写っている子: " + fn.join(","));
+  if (!(await page.textContent("#filters")).includes("PEOPLE")) fail("人数の絞り込みが無い");
+
+  // 11. v3.0: キャラ帳の新しい画面（エラーなく開く）
+  for (const h of ["#/score", "#/orders", "#/orders?multi=1", "#/multi?state=all", "#/audit", `#/char/${chars["ルル"]}`,
+                   `#/char/${chars["ルル"]}?tab=bulk`, "#/analysis"]) {
+    await page.goto(`${base}/chara${h}`);
+    await page.waitForFunction(() => !document.querySelector("#view").classList.contains("loading"), null, { timeout: 20000 });
+    await page.waitForTimeout(150);
+  }
+  await page.goto(`${base}/chara#/score`);
+  await page.waitForSelector("table.scoret tr td", { timeout: 15000 });
+  await page.goto(`${base}/chara#/multi?state=all`);
+  await page.waitForSelector(".mcard .mimg .bx", { timeout: 15000 });
+  const nb = (await page.$$(".mcard .mimg .bx")).length;
+  if (nb < 2) fail("何人もの絵の枠: " + nb);
+  await page.goto(`${base}/chara#/char/${chars["ルル"]}`);
+  await page.waitForSelector(".starbtn", { timeout: 15000 });
+  await page.click(".starbtn");
+  await page.waitForSelector(".starbtn.on", { timeout: 15000 });
+  await page.waitForSelector(".pbig", { timeout: 15000 });
+  await page.click("#undo");
+  await page.waitForTimeout(400);
+
   // 3. キャラ帳へは同じ窓で（新しいタブを開かない）
+  await page.goto(`${base}/?image=${ids["標準_00001_.png"]}`);
+  await page.waitForSelector("#drawer.open", { timeout: 15000 });
   const pages0 = browser.contexts()[0].pages().length;
   await page.evaluate(() => document.querySelector("#kaolink").click());
   await page.waitForURL(/\/chara/, { timeout: 15000 });

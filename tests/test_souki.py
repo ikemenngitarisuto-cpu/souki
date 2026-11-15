@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -26,7 +27,8 @@ from PIL.PngImagePlugin import PngInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "tests" / "fixtures"
-APP_FILES = ("souki.py", "chara.py", "vision.py", "ui.html", "chara.html", "souki.ico",
+APP_FILES = ("souki.py", "chara.py", "vision.py", "traits.py", "judge.py", "orders.py", "sorting.py", "multi.py",
+             "ui.html", "chara.html", "souki.ico",
              "souki_256.png", "chara.ico", "chara_256.png")
 MODEL_SUFFIXES = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".sft", ".gguf")
 
@@ -1068,12 +1070,114 @@ class Window(unittest.TestCase):
         self.assertNotIn('target = "_blank"', html)
 
 
+class V3Api(unittest.TestCase):
+    """v3.0・v3.1 の API（判定そのものは tests/test_v3.py で、作り物の特徴で確かめる）。"""
+
+    def test_status_and_scorecard(self):
+        st = api("/api/chara/status")
+        for k in ("tagger", "graph", "audit_pending", "orders", "traits"):
+            self.assertIn(k, st)
+        sc = api("/api/chara/scorecard")
+        self.assertTrue({c["name"] for c in sc["chars"]} >= {"ルル", "ピナ", "ナナ"})
+        self.assertIn("use_crowd", sc["settings"])
+
+    def test_star_and_ledger_filter(self):
+        lulu = cid_of("ルル")
+        r = api("/api/chara/action", {"kind": "star", "id": lulu, "on": True})
+        self.assertTrue(r["ok"], r)
+        try:
+            ch = {c["name"]: c for c in api("/api/chara/characters")["characters"]}
+            self.assertTrue(ch["ルル"]["star"])
+            self.assertEqual(api("/api/chara/characters")["characters"][0]["name"], "ルル")    # ★ が先
+            fac = api("/api/facets")
+            self.assertTrue(any(c["label"].startswith("★ ") for c in fac["characters"]))
+            # ★ の子は「確定だけ」: 自動の顔だけの絵は出ない
+            con = db()
+            img = ENV["ids"]["bad_00001_.png"]
+            con.execute("INSERT INTO c_instances(image_id, idx, x1, y1, x2, y2, score, solo, created_at) "
+                        "VALUES(?,0,0.1,0.1,0.4,0.4,0.9,1,0)", (img,))
+            iid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            con.execute("INSERT INTO c_assign(instance_id, character_id, state, updated_at) VALUES(?,?,'auto',0)",
+                        (iid, lulu))
+            con.commit()
+
+            def names(q):
+                return {it["filename"] for it in api("/api/search?" + q + "&limit=200")["items"]}
+            lu = urllib.parse.quote("ルル")
+            self.assertNotIn("bad_00001_.png", names("chara=" + lu))
+            self.assertIn("bad_00001_.png", names("chara=" + lu + "&chara_mode=auto"))
+            con.execute("UPDATE c_assign SET state='review' WHERE instance_id=?", (iid,))
+            con.commit()
+            self.assertNotIn("bad_00001_.png", names("chara=" + lu + "&chara_mode=auto"))
+            self.assertIn("bad_00001_.png", names("chara=" + lu + "&chara_mode=maybe"))
+            d = api(f"/api/detail/{img}")
+            self.assertEqual([f["label"] for f in d["faces"]], ["たぶん"])
+            con.execute("DELETE FROM c_assign WHERE instance_id=?", (iid,))
+            con.execute("DELETE FROM c_instances WHERE id=?", (iid,))
+            con.commit()
+            con.close()
+        finally:
+            api("/api/chara/undo", {})
+        self.assertFalse({c["name"]: c for c in api("/api/chara/characters")["characters"]}["ルル"]["star"])
+
+    def test_people_filter_and_together(self):
+        two = "2025-3-14illuだれか_00001_.png"
+        items = {it["filename"] for it in api("/api/search?heads=2&limit=200")["items"]}
+        self.assertIn(two, items)
+        self.assertNotIn("lora_ルル_00001_.png", items)
+        both_q = urllib.parse.quote("ルル" + "\u0001" + "ピナ")
+        both = {it["filename"] for it in api("/api/search?chara=" + both_q + "&chara_mode=auto&limit=200")["items"]}
+        self.assertEqual(both, {two})
+        fac = api("/api/facets")
+        self.assertTrue(any(h["v"] == "2" for h in fac["heads"]))
+        tg = api(f"/api/chara/together/{cid_of('ルル')}")["together"]
+        self.assertEqual(tg[0]["name"], "ピナ")
+        im = api("/api/chara/images?state=all")
+        self.assertTrue(any(x["filename"] == two and len(x["faces"]) == 2 for x in im["images"]))
+        d = api(f"/api/detail/{ENV['ids'][two]}")
+        self.assertEqual([f["name"] for f in d["faces"]], ["ピナ", "ルル"])
+
+    def test_orders_from_ledger(self):
+        """同じプロンプト・同じ LoRA の 2 枚（lora_ルル_00001/2）は同じ注文。決めると取り消せる。"""
+        con = db()
+        a, b = ENV["ids"]["lora_ルル_00001_.png"], ENV["ids"]["lora_ルル_00002_.png"]
+        ka, kb = (con.execute("SELECT order_key FROM images WHERE id=?", (i,)).fetchone()[0] for i in (a, b))
+        con.close()
+        self.assertTrue(ka)
+        self.assertEqual(ka, kb)
+        d = api("/api/chara/orders?done=1&limit=50")
+        row = next(o for o in d["orders"] if o["images"] == 2 and o["guess_name"] == "ルル")
+        r = api("/api/chara/action", {"kind": "order", "sig": row["sig"], "to": {"id": cid_of("ルル")},
+                                      "seen": [], "reject": []})
+        self.assertTrue(r["ok"], r)
+        con = db()
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM c_orders").fetchone()[0], 1)
+        con.close()
+        api("/api/chara/undo", {})
+        con = db()
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM c_orders").fetchone()[0], 0)
+        con.close()
+        p = api(f"/api/chara/progress/{cid_of('ルル')}")
+        self.assertIn("remaining", p)
+        n = api(f"/api/chara/next/{cid_of('ルル')}")
+        self.assertIn(n["kind"], ("order", "groups", "done", "audit"))
+
+    def test_settings_v3_keys(self):
+        r = api("/api/chara/settings", {"use_crowd": True, "target_mix": 0.03})
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["settings"]["use_crowd"])
+        api("/api/chara/settings", {"use_crowd": False, "target_mix": 0.02})
+
+
 class Versions(unittest.TestCase):
     def test_versions_match(self):
         import re
         v = {}
         for f, pat in (("souki.py", r'^VERSION = "([^"]+)"'), ("chara.py", r'^VERSION = "([^"]+)"'),
-                       ("vision.py", r'^VERSION = "([^"]+)"'), ("ui.html", r'UI_VERSION = "([^"]+)"'),
+                       ("vision.py", r'^VERSION = "([^"]+)"'), ("traits.py", r'^VERSION = "([^"]+)"'),
+                       ("judge.py", r'^VERSION = "([^"]+)"'), ("orders.py", r'^VERSION = "([^"]+)"'),
+                       ("sorting.py", r'^VERSION = "([^"]+)"'), ("multi.py", r'^VERSION = "([^"]+)"'),
+                       ("ui.html", r'UI_VERSION = "([^"]+)"'),
                        ("chara.html", r'PAGE_VERSION = "([^"]+)"')):
             v[f] = re.search(pat, (ROOT / f).read_text(encoding="utf-8"), re.M).group(1)
         self.assertEqual(len(set(v.values())), 1, v)
@@ -1096,7 +1200,7 @@ class Versions(unittest.TestCase):
         ver = re.search(r'^VERSION = "([^"]+)"', (ROOT / "souki.py").read_text(encoding="utf-8"), re.M).group(1)
         old = ver[:-1] + ("0" if ver[-1] != "0" else "1")          # 前の版（文字数は同じ）
         saved = {}
-        for name in ("chara.py", "vision.py"):
+        for name in ("chara.py", "vision.py", "traits.py", "judge.py", "orders.py", "sorting.py", "multi.py"):
             src = d / name
             cur = src.read_bytes()
             st = src.stat()

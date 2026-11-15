@@ -11,15 +11,21 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
 | ファイル | 役目 |
 |---|---|
 | souki.py | サーバ本体（台帳・API・ComfyUI 連携・差し替え・保存名のひな形） |
-| chara.py | キャラ帳（顔の振り分け、キャラの特徴語） |
-| vision.py | 顔の検出と特徴（ONNX Runtime） |
+| chara.py | キャラ帳（顔の振り分け、キャラの特徴語、データ・操作・取り消し・裏の仕事） |
+| vision.py | 顔の検出と特徴・タグ読み（ONNX Runtime）、モデルの取得、GPU 試験 |
+| traits.py | （v3.0）絵から読んだ特徴（タグ読みの確率 → 髪の色・目の色など）、ふだんの特徴と食い違い、特徴を読む仕事 |
+| judge.py | （v3.0）判定（近所の表・素性と見た目・線を手持ちで測る・学んだ物差し）、成績表・入った理由の内訳・診断 |
+| orders.py | （v3.0）注文のまとまり（署名・一覧・決める） |
+| sorting.py | （v3.0）見本の洗い直し・★ の進み具合と「次を片付ける」・抜き取り検査・v3 の操作の入口 |
+| multi.py | （v3.1）何人も写っている絵（いるはずの子・絵ごとの割り当て・その他の人・絵ごとに確かめる） |
 | ui.html | 台帳の画面 |
 | chara.html | キャラ帳の画面 |
 | 起動.bat | いつもの起動口（runtime\venv の Python で `souki.py serve`） |
 | setup/ | 最初の準備（setup.bat）、作り直し（環境を作り直す.bat）、requirements |
 | comfyui_node/souki_bridge/ | ComfyUI 側に入れるカスタムノード（/souki/ping・/souki/open・/souki/pending と web/souki_bridge.js） |
 | souki.ico, souki_256.png, chara.ico, chara_256.png | アイコン |
-| docs/仕様_v2.4.md | 次の 2 回分（v2.4.0・v2.5.0）の確定仕様 |
+| docs/仕様_v2.4.md | v2.4.0・v2.5.0 の確定仕様（済み） |
+| docs/仕様_v3.md | v3（v3.0・v3.1・v3.2）の仕様。v3.0 と v3.1 は済み。最後の節に作ってみて決めたこと |
 | tests/fixtures/ | テスト用のワークフロー（下の「テスト」） |
 | fuerutama/ | 想起とは別のソフト「ふえる玉」（いちばん下の節）。想起の zip には入れない |
 
@@ -28,10 +34,15 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
 
 ## いまの状態と次の作業
 
-- 今の版は v2.5.0（docs/仕様_v2.4.md の第 1 弾・第 2 弾ともに済み）。
-- 次の作業は作者と決める（仕様書にあるものは全部作った）。書いていないことで迷ったら作者に聞く。
-- 版を上げるときは souki.py・chara.py・vision.py の `VERSION`、ui.html の `UI_VERSION`、chara.html の `PAGE_VERSION` を全部そろえる
-  （画面とサーバの版が違うと警告が出る）。souki.py の `BRIDGE_VERSION` はブリッジのノードを変えたときだけ上げる。
+- 今の版は v3.0.0（docs/仕様_v3.md の v3.0 と v3.1 をまとめて入れた。版の数字は 3.0.0）。
+- 次の作業は **v3.2（夜鍋工房との連携・型帳）**。souki と yonabe-kobo の両方をつないだセッションで作る
+  （v3.0 を作ったセッションからは yonabe-kobo が見えなかった）。先に今の yonabe-kobo を読み、仕様 3 章との食い違いを作者に確かめる。
+  タグ読みのモデルは wd-swinv2-tagger-v3 にした。夜鍋工房の目利きと同じにできるなら、そのとき合わせる（vision.py の MODELS["tagger"]）。
+- **作者の PC の診断（data/診断_日付.json）をもらったら**、成績表の「判定の決め方」（use_crowd・use_traits・use_learned）を
+  既定で入にするかを決める（仕様 1.4 の採用の決まり。いまは切）。
+- 版を上げるときは souki.py・chara.py・vision.py・traits.py・judge.py・orders.py・sorting.py・multi.py の `VERSION`、
+  ui.html の `UI_VERSION`、chara.html の `PAGE_VERSION` を全部そろえる
+  （画面とサーバの版が違うと警告が出る。chara.py は部品の版が違うと読み込みを止める）。souki.py の `BRIDGE_VERSION` はブリッジのノードを変えたときだけ上げる。
 - 利用者向けの説明 README.md も版ごとに直す。
 
 ## 作者とのやりとり・納品のきまり
@@ -40,7 +51,8 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
 - 大きめの変更は、先に仕様を決めてから作る。選択肢を出すときは、おすすめを先頭に置いて理由をひとこと添える。
 - できあがったら GitHub に push し、同じ中身の zip（`souki_v<版>.zip`）も渡す。
   - 日本語のファイル名が化けないよう、zip は UTF-8 フラグを立てて作る（Python の zipfile で `ZipInfo.flag_bits |= 0x800`）。
-  - 入れるもの: 起動.bat, souki.py, chara.py, vision.py, ui.html, chara.html, README.md, souki.ico, souki_256.png, chara.ico,
+  - 入れるもの: 起動.bat, souki.py, chara.py, vision.py, traits.py, judge.py, orders.py, sorting.py, multi.py,
+    ui.html, chara.html, README.md, souki.ico, souki_256.png, chara.ico,
     chara_256.png, setup/setup.bat, setup/環境を作り直す.bat, setup/requirements.txt, setup/requirements.in,
     comfyui_node/souki_bridge/__init__.py, comfyui_node/souki_bridge/web/souki_bridge.js
     （config.json・data/・docs/・tests/・CLAUDE.md は入れない）
@@ -138,10 +150,53 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
   `ensure_ref_uploads`（`souki_<sha 16 桁>.png` で送る）。文章のプロンプト（`prose`）は語を入れ替えず、LoRA も触らない。
 - まとめて差し替え: `api_swap_batch`（/api/swap/batch）。1 人ずつ `run_submit`。全員同じ seed は 1 つの seed を "fixed" で使う。
 
+## v3.0 で入れたしくみ（v3.1 の何人もいる絵も含む）
+
+- データ（chara.py の SCHEMA・_migrate。今の表は残して足す）
+  - `c_assign.how`: 確定の区別 `seen`（見た＝見本になる）／`bulk`（まとめて＝見本にしない）。NULL は bulk 扱い。
+    画面は IntersectionObserver で「半分以上が見えた顔」を `SEEN` に集め、確定の操作に `seen` を付けて送る
+    （ids を直接渡す操作は、渡した顔を見たとみなす）。`_confirm(…, seen=)`。
+  - `c_characters.star`（★）・`audit`（`pending` 洗い直し待ち／`done`／NULL 要らない）。v3 に上げた最初の起動で、
+    前の版の確定を全部 bulk、確定のあるキャラを pending にする（meta `v3_migrated`）。
+  - `c_traits`（顔ごとの読んだ特徴の JSON）、`c_orders`（決めた注文。chars は左からのキャラ番号）、`c_image_order`（絵ごとの注文。
+    orders.refresh が作り直す）、`c_reject_why`（否にしたときの機械の判定）、`c_samples`（抜き取り検査）、`c_scores`（成績表）、
+    `c_ref_faces`（台帳とつながっていない参照画像の控えの顔）、`c_image_fix`（双子・分身）、`c_instances.minor`（0 主役／1 その他の人（機械）／
+    2 主役（手で戻した）／3 その他の人（手））。
+  - 取り消しの控え（`_snapshot`）は how・★・洗い直し・決めた注文・minor・c_image_fix も戻す。控えの形は v=3（前の版の控えも戻せる）。
+- 注文: souki.py が台帳を読むときに `images.order_key`（キャラの窓があれば窓だけ、無ければポジティブ＋LoRA の名前）を作る
+  （`order_key`。PARSE_VERSION=3.0.0 で前の絵も 1 回読み直す）。orders.py が参照画像の中身（控えの sha）を足して署名にする。
+- 判定（judge.py の `classify`。設定 `judge="v2"` なら chara.classify_v2＝前の版）
+  - 見本 = 見た確定（洗い直し待ちの子は確定ぜんぶ。ただし自動にしない）。見本が多い子は 400 枚に間引く（DistCache.subset）。
+  - 素性: 差し替えの記録（lineage の to_chara）・決めた注文・キャラ LoRA（c_lora の手で決めたもの＋推し量り）・プロンプトの特徴語。
+  - 見た目: 見本への近さ（3 つの平均）、`use_crowd` なら近所の表（`Graph`。全部の顔の近い順 K=30、data/knn.npz。名前に依らないので
+    顔が増えた分だけ足す。`ensure_graph`）で「need=2 枚目のその子の見本より手前に、別の子・その子の否が無い」こと、
+    `use_traits` なら traits.conflicts、頭のまわりの色（v2 と同じ）。
+  - 線: `lines_for` → `crossval`（見た確定と否を 5 組に分け、同じ注文は同じ組。名前を隠して判定）→ `choose_lines`
+    （混入 ≤ target_mix のうち、本人の 99% が入るいちばん厳しい線。公開値の auto より緩めない。MIN_POS=20・MIN_NEG=30 に満たない子は
+    「測れません」で見た目では自動にしない）。見た確定と否の数が 5% 以上変わったら測り直す（meta `judge_lines`）。
+  - 学んだ物差し（`use_learned`、★ で見本 50・ちがう顔 30 以上）: 12 個の量のロジスティック回帰（ニュートン法）。
+  - 何人もいる絵（multi.assign_images）: その他の人を外し、いるはずの子（参照画像・差し替えの記録・左から決めた注文・タグの人数と特徴）を
+    優先して、同じ子は 1 回の組み合わせを総当たりで選ぶ。線は 1 人の絵の 0.92 倍。2 番手との差が 0.02 未満なら絵ごと確認待ち。
+  - 機械の行の書き込みは v2 と同じ `_write_machine_rows`（確定と否には触らない）。
+- 成績表・診断: `scorecard`（方式ごとに同じ答え（見た確定、洗い直しの前は確定ぜんぶ）で CV）、`reject_breakdown`
+  （否を隠して、前の版の決め方なら自動に入るか → A 見た確定だけ／B その他大勢／C 特徴 のどこで止まるか）、`diagnosis`
+  （data/診断_日付.json。数字だけ。キャラは番号）。`chara.py bench`、画面の「診断を書き出す」（裏の仕事 diag）。
+- 裏の仕事: 解析が済むと続けて `run_extras`（近所の表 → 特徴を読む（モデルが無ければ取りに行き、GPU 試験 `selftest_tagger`）→
+  参照画像の控えの顔）。起動のとき（maintenance のあと）と台帳の更新のあとにも、足りなければ回す（`maybe_auto_analyze`）。
+- タグ読み: vision.py の `MODELS["tagger"]`（SmilingWolf/wd-swinv2-tagger-v3、rev 627aef9…、大きさ・sha256 固定、optional）・
+  `TagReader`・`tag_prepare`（白で正方形・448・BICUBIC・BGR・0〜255）。`models_ready()` は顔の判定のモデルだけを見る（`CORE_MODELS`）。
+  setup は顔のモデルのあとにタグ読みも取る（取れなくても失敗にしない）。
+- 台帳: キャラの絞り込みは ★ の子は確定だけ・ほかは確定＋自動（`chara_mode`=auto／maybe で広げる）、何人か選ぶと全員が写っている絵。
+  `heads`（1／2／3 以上。その他の人を除く）。詳細の `faces`（左から。確認待ちは「たぶん」）と `order`。
+- 画面（chara.html）: 洗い直し（#/audit）、注文（#/orders、何人もいる絵の注文は ?multi=1）、何人もの絵（#/multi）、成績表（#/score）、
+  抜き取り検査（#/sample/<番号>）、キャラの画面に ★・進み具合・次を片付ける・見本（見た）／まとめて のタブ・ふだんの特徴。
+
 ## テスト
 
 - `python -m unittest discover -s tests -v`（リポの一番上で）。一時フォルダに部品を写し、偽の ComfyUI（tests/fake_comfy.py）と
   想起を立てて API を確かめる。画面は tests/ui_check.js（node の playwright）。`SOUKI_KEEP_TMP=1` で一時フォルダを残す。
+- v3 の判定は tests/test_v3.py（作り物の特徴。tests/synth.py の `World` が一時フォルダに台帳を作り、chara.py の置き場所を差し替える。
+  差は 1 - cos）。`SOUKI_BIG=1` で顔 15 万の速さ（数分）。
 - zip は `python tests/tools/make_zip.py`（dist/souki_v<版>.zip）。
 - ComfyUI 本体は無いので、/prompt・/upload/image・/view・/object_info・/internal/folder_paths・/souki/* に答える小さな偽サーバを書き、
   `python souki.py serve --port …` を立てて API を確かめる。画面は Playwright で確かめる（クラウドの作業場所には Chromium と一緒に入っている）。

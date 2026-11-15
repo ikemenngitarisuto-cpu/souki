@@ -287,6 +287,46 @@ table.t td.num{font-family:var(--mono)}
 .repstrip img{width:58px;height:58px;object-fit:cover;border-radius:4px;flex:none;background:var(--sunk)}
 .seg button:disabled{opacity:.35}
 .seg.scope button{font-family:var(--sans);font-size:11.5px}
+/* ── v3.0 ─────────────────────────────── */
+.star{color:var(--lamp);font-weight:700}
+.starbtn{font-size:16px;line-height:1;color:var(--faint);padding:2px 6px;border:1px solid var(--rule);border-radius:3px}
+.starbtn.on{color:var(--lamp);border-color:var(--lamp-deep);background:#231A0C}
+.prog{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+.prog .pv{font-family:var(--mono);font-size:12px}
+.prog .pv b{font-size:15px;color:var(--text)}
+.pv{font-family:var(--mono);font-size:12px}
+.pv span{color:var(--faint);font-size:10.5px;margin-left:6px}
+.prog .pv span{color:var(--faint);font-size:10.5px;margin-left:4px}
+.pbig{height:8px;background:var(--sunk);border-radius:4px;overflow:hidden;display:flex;min-width:260px;flex:1;border:1px solid var(--rule-soft)}
+.pbig i{display:block;height:100%}
+.pbig .s{background:var(--live)} .pbig .b{background:#2B6F64} .pbig .a{background:#4C5E70} .pbig .r{background:var(--lamp)}
+.orow{background:var(--panel);border:1px solid var(--rule-soft);border-radius:5px;padding:10px 12px;margin-bottom:12px}
+.orow.done{opacity:.45}
+.orow .oh{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.orow .oh b{font-size:14px}
+.orow .ostrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--tile) * .62),1fr));gap:4px;margin-bottom:6px}
+.orow .ostrip .face.x::after{font-size:calc(var(--tile) * .36)}
+.orow .lbl{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.08em;margin:6px 0 3px}
+.orow .ofoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.scoret td,.scoret th{white-space:nowrap}
+.scoret .bad{color:#F0A0A0}
+.scoret .good{color:var(--live)}
+.mimg{position:relative;display:inline-block;max-width:100%;background:var(--sunk);border-radius:4px;overflow:hidden}
+.mimg img{display:block;width:100%;max-width:640px;max-height:560px;object-fit:contain}
+.mimg .bx{position:absolute;border:2px solid var(--lamp);border-radius:2px;box-shadow:0 0 0 1px rgba(0,0,0,.6)}
+.mimg .bx.auto{border-color:#7FA2C4}
+.mimg .bx.confirmed{border-color:var(--live)}
+.mimg .bx.minor{border-color:var(--faint);border-style:dashed}
+.mimg .bx.x{border-color:var(--fault)}
+.mimg .bx .nl{position:absolute;left:-2px;top:-22px;white-space:nowrap;background:rgba(10,17,25,.9);
+  color:var(--text);font-size:11px;padding:1px 6px;border-radius:3px;border:1px solid var(--rule)}
+.mcard{background:var(--panel);border:1px solid var(--rule-soft);border-radius:5px;padding:10px 12px;margin-bottom:14px;
+  display:grid;grid-template-columns:minmax(260px,1.3fr) 1fr;gap:14px}
+.mcard .mfaces{display:flex;flex-direction:column;gap:6px}
+.mcard .mf{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px;border:1px solid var(--rule-soft);border-radius:4px}
+.mcard .mf img{width:54px;height:54px;object-fit:cover;border-radius:3px}
+.mcard .mf.x{border-color:var(--fault);background:#2A1618}
+@media (max-width:1000px){ .mcard{grid-template-columns:1fr} }
 @media (max-width:1000px){
   #brand span,#jobs .jt{display:none}
   .steps{grid-template-columns:repeat(2,1fr)}
@@ -303,8 +343,12 @@ table.t td.num{font-family:var(--mono)}
       <a href="#/analysis" data-r="analysis">解析</a>
       <a href="#/proposals" data-r="proposals">候補 <span class="n" id="n-prop"></span></a>
       <a href="#/chars" data-r="chars">キャラ <span class="n" id="n-char"></span></a>
+      <a href="#/audit" data-r="audit" id="nav-audit" title="見本の洗い直し（v3.0 に上げたときの 1 回）">洗い直し <span class="n" id="n-audit"></span></a>
+      <a href="#/orders" data-r="orders" title="同じ注文（同じプロンプト・LoRA・参照画像）の絵をまとめて仕分ける">注文</a>
       <a href="#/review" data-r="review">確認待ち <span class="n" id="n-rev"></span></a>
+      <a href="#/multi" data-r="multi" title="何人も写っている絵を、絵ごとに確かめる">何人もの絵</a>
       <a href="#/unassigned" data-r="unassigned">未分類 <span class="n" id="n-un"></span></a>
+      <a href="#/score" data-r="score" title="混入と取りこぼしの見込み・抜き取り検査・診断">成績表</a>
       <a href="#/settings" data-r="settings">設定</a>
     </nav>
     <div id="spacer"></div>
@@ -334,7 +378,7 @@ function alive(){
 alive(); setInterval(alive, 5000);
 window.addEventListener("pagehide", () => { try{ navigator.sendBeacon("/api/bye", ""); }catch(e){} });
 
-const PAGE_VERSION = "2.5.0";
+const PAGE_VERSION = "3.0.0";
 const $ = s => document.querySelector(s);
 const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; };
 const fmt = n => (n == null ? "—" : Number(n).toLocaleString());
@@ -409,6 +453,8 @@ function paintNav(){
   set("#n-char", st.characters, false);
   set("#n-rev", st.review, true);
   set("#n-un", st.unassigned, false);
+  set("#n-audit", st.audit_pending, true);
+  $("#nav-audit").style.display = st.audit_pending ? "" : "none";
 }
 
 /* ── 版の確認 ─────────────────────────── */
@@ -433,7 +479,7 @@ async function checkVersion(){
 
 /* ── 裏の仕事の表示 ───────────────────── */
 const JOBNAME = {setup:"準備", preview:"試運転", analyze:"解析", variant:"見方の切り替え", selftest:"GPU の試験",
-                 classify:"判定"};
+                 classify:"判定", extras:"近所の表と特徴", traits:"特徴を読む", graph:"近所の表", diag:"診断"};
 async function pollJobs(){
   let j;
   try{ j = await api("/api/chara/jobs"); }catch(e){ return schedulePoll(5000); }
@@ -454,7 +500,7 @@ async function pollJobs(){
       box.appendChild(t);
       const bar = el("span", "pbar"); const i = el("i"); i.style.width = pct + "%"; bar.appendChild(i);
       box.appendChild(bar);
-      if(["preview","analyze","variant"].includes(a.kind)){
+      if(["preview","analyze","variant","extras","traits","graph"].includes(a.kind)){
         const s = el("button", "tool", "止める");
         s.onclick = async () => { s.disabled = true; try{ await post("/api/chara/job", {kind:"stop"}); toast("区切りのよいところで止めます"); }catch(e){ fail(e); } };
         box.appendChild(s);
@@ -506,8 +552,13 @@ async function onAnalysisDone(a){
     toast(r.stopped ? "解析を止めました（続きはもう一度押すと再開します）" : "解析が終わりました", "good",
           r.done != null ? `処理 ${fmt(r.done)} 枚` : "");
   }else if(last.kind === "selftest"){ toast("GPU の試験が終わりました", "good"); }
+  else if(last.kind === "diag"){ const r = last.result || {}; toast("診断を書き出しました", "good", r.path || "", 12000); }
+  else if(["extras","traits","graph"].includes(last.kind)){
+    const r = last.result || {}, t = r.traits || {};
+    toast(r.stopped || t.stopped ? "止めました（続きはもう一度押すと再開します）" : "近所の表と特徴が済みました", t.error ? "bad" : "good", t.error || "");
+  }
   await loadStatus();
-  if(["analysis","settings"].includes(S.view)) render();
+  if(["analysis","settings","score"].includes(S.view)) render();
 }
 async function onEngineDone(g){
   await refreshCounts();
@@ -615,6 +666,14 @@ function charByName(name){ return S.chars.find(c => c.name === name); }
    ・ドラッグで囲む（顔の上からでも始められる。Alt を押しながらだと印を外す）
      囲みながら画面の上下の端へ寄せると、自動で送る
    ・かたまり表示: 似た顔のかたまりごとに見本を並べ、かたまりごと印を付けられる */
+/* 「見た」顔: サムネイルが画面に出た顔（半分以上が見えた顔）。確定するときに一緒に送る。
+   見た顔の確定は見本になり、見ていない顔（まとめて入れた分）は見本にしない（v3.0） */
+const SEEN = new Set();
+const seenObs = ("IntersectionObserver" in window) ? new IntersectionObserver(es => {
+  for(const e of es) if(e.isIntersecting){ const id = +e.target.dataset.id; if(id) SEEN.add(id); seenObs.unobserve(e.target); }
+}, {threshold: 0.5}) : null;
+function watchSeen(node){ if(seenObs) seenObs.observe(node); else SEEN.add(+node.dataset.id); }
+function seenOf(ids){ return ids ? ids.filter(i => SEEN.has(i)) : [...SEEN]; }
 const PAGE_SIZES = [100, 300, 600, 1000];
 function pref(k, d){ try{ const v = localStorage.getItem("souki." + k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } }
 function setPref(k, v){ try{ localStorage.setItem("souki." + k, JSON.stringify(v)); }catch(e){} }
@@ -748,13 +807,17 @@ class FaceBrowser {
     if(f.solo === 0) d.appendChild(el("span", "tagr", "複数人"));
     if(f.seed) d.classList.add("seed");
     if(this.marked.has(f.instance_id)) d.classList.add(this.cls());
+    if(f.state === "confirmed" && this.o.showHow) d.appendChild(el("span", "tagr", f.how === "seen" ? "見た" : "まとめて"));
+    watchSeen(d);
     d.title = (f.filename || "") + (f.reason ? `\n${f.reason}` : "") + "\n右クリック: 詳しく見る";
     d.addEventListener("contextmenu", e => { e.preventDefault(); openFace(f.instance_id); });
     d.addEventListener("dblclick", e => { e.preventDefault(); openFace(f.instance_id); });
     this.nodes.set(f.instance_id, d);
     return d;
   }
+  _forget(){ if(seenObs) for(const n of this.nodes.values()) seenObs.unobserve(n); }
   _renderFaces(){
+    this._forget();
     this.body.innerHTML = ""; this.nodes.clear(); this.last = null;
     if(!this.faces.length){ this.body.appendChild(el("div", "empty", this.o.empty || "ここには顔がありません。")); return; }
     const g = el("div", "grid");
@@ -776,6 +839,7 @@ class FaceBrowser {
     return s;
   }
   _renderGroups(){
+    this._forget();
     this.body.innerHTML = ""; this.nodes.clear(); this.last = null;
     if(!this.groups.length){ this.body.appendChild(el("div", "empty", this.o.empty || "ここには顔がありません。")); return; }
     const list = el("div", "glist");
@@ -969,7 +1033,7 @@ function scopeSeg(fb, onchange){
 }
 /* 範囲の指定を、サーバへ送る形にする */
 function scopeBody(fb, scope){
-  const b = {src: fb.src(), scope, reject: fb.markedIds()};
+  const b = {src: fb.src(), scope, reject: fb.markedIds(), seen: seenOf()};
   if(scope === "page") b.page_ids = fb.pageIds();
   if(scope === "upto") b.upto_id = fb.lastId();
   return b;
@@ -1029,9 +1093,13 @@ async function openFace(iid){
   const a = d.assign;
   put("いま", a ? `${a.name} — ${({confirmed:"確定",auto:"自動",review:"確認待ち"})[a.state] || a.state}` + (a.reason ? `（${a.reason}）` : "") : "未分類");
   if(a && a.score != null) put("近さ", a.score.toFixed(4));
+  if(a && a.state === "confirmed") put("確定", a.how === "seen" ? "見た（見本になる）" : "まとめて（見本にはしない）");
   put("否", (d.rejected || []).join("、"));
-  put("絵", d.solo ? "1 人の絵" : "複数人の絵");
+  put("絵", d.solo ? "1 人の絵" : "複数人の絵" + (d.minor === 1 || d.minor === 3 ? "（その他の人）" : ""));
+  if(d.lineage_to) put("差し替えの記録", `「${d.lineage_to}」にした絵`);
+  if(d.order) put("注文", `同じ注文 ${fmt(d.order.n)} 枚` + (d.order.decided ? `（決めた子: ${d.order.decided.join("・")}）` : "（まだ決めていない）"));
   sec("このかお", kv);
+  if(d.traits && d.traits.length){ const c = el("div", "chips"); for(const w of d.traits) c.appendChild(el("span", "chip", w)); sec("絵から読んだ特徴", c); }
   if(d.words && d.words.length){ const c = el("div", "chips"); for(const w of d.words) c.appendChild(el("span", "chip", w)); sec("プロンプトの特徴語", c); }
   if(d.near && d.near.length){
     const t = el("table", "t");
@@ -1043,6 +1111,13 @@ async function openFace(iid){
   const sim = el("button", "btn", "似た顔を探す"); sim.onclick = () => { closeDrawer(); location.hash = "#/similar/" + iid; };
   const led = el("a", "btn ghost", "台帳で開く"); led.href = "/?image=" + d.image_id;
   bs.append(sim, led);
+  if(!d.solo){
+    const isMinor = d.minor === 1 || d.minor === 3;
+    const mn = el("button", "btn ghost", isMinor ? "主役に戻す" : "その他の人にする");
+    mn.title = "小さい顔・うしろの人は「その他の人」にして判定しません";
+    mn.onclick = async () => { if(await act({kind: "minor", ids: [iid], on: !isMinor})){ closeDrawer(); render(true); } };
+    bs.appendChild(mn);
+  }
   b.appendChild(bs);
   $("#drawer").classList.add("open"); $("#drawer").setAttribute("aria-hidden", "false");
 }
@@ -1071,6 +1146,7 @@ async function render(keepScroll){
   S.fb = null;
   for(const a of document.querySelectorAll("#nav a"))
     a.classList.toggle("on", a.dataset.r === name || (name === "proposal" && a.dataset.r === "proposals")
+                               || (name === "sample" && a.dataset.r === "score")
                                || (name === "char" && a.dataset.r === "chars") || (name === "similar" && a.dataset.r === "unassigned"));
   const page = el("div", "page");
   view.classList.add("loading");
@@ -1088,6 +1164,7 @@ function defaultView(){
   const st = S.st || {};
   if(!st.available || !(st.models && st.models.ready) || !st.full_done) return "analysis";
   if(!st.characters) return "proposals";
+  if(st.audit_pending) return "audit";
   if(st.review) return "review";
   return "chars";
 }
@@ -1117,6 +1194,12 @@ VIEWS.analysis = async (page) => {
   const aj = (jobs.analysis || {});
   const ready = st.models && st.models.ready;
   const hasPrev = !!st.preview;
+  if(st.audit_pending){
+    const nb = el("div", "box leftnote"); nb.style.borderLeftColor = "var(--lamp)";
+    nb.appendChild(el("div", "d", `v3.0 では、画面で見て確定した顔だけを見本にします。前の版の確定は見たかどうか分からないので、キャラごとに見本を選び直してください（${fmt(st.audit_pending)} 人。★ の子から）。済むまで、その子の「自動」は止めています。`));
+    const go = el("a", "btn primary", "見本の洗い直しへ"); go.href = "#/audit"; nb.appendChild(go);
+    page.appendChild(nb);
+  }
   const steps = el("div", "steps");
   const step = (k, v, state) => { const s = el("div", "step " + (state || "")); s.appendChild(el("div", "k", k)); s.appendChild(el("div", "v", v)); steps.appendChild(s); };
   step("1  準備", ready ? (st.device ? `できています — ${devLabel(st.device)}` : "できています") : "モデルを取ってきます", ready ? "done" : "now");
@@ -1193,6 +1276,29 @@ VIEWS.analysis = async (page) => {
   r3.appendChild(ab);
   b3.appendChild(r3);
   page.appendChild(b3);
+
+  /* 3b. 近所の表と、絵から読む特徴（v3.0） */
+  const bx = el("div", "box");
+  const tg = st.tagger || {};
+  const leftT = Math.max(0, (st.instances || 0) - (st.traits || 0));
+  const doneX = !!(st.graph && st.graph.file) && !leftT;
+  const hx = el("h3"); hx.append("3b. 近所の表と、絵から読む特徴（v3.0）", el("span", "st " + (doneX ? "done" : "now"), doneX ? "済み" : leftT ? `残り ${fmt(leftT)} 人` : "まだ"));
+  bx.appendChild(hx);
+  bx.appendChild(el("p", "lead", "判定の新しい決め方に使う材料を、今の解析とは別に裏で足します（CCIP の解析はやり直しません。止めても続きから）。" +
+    `近所の表は全部の顔の近い順 30 枚。特徴は、頭と上半身の切り抜きをタグ読みのモデル（WD タガー v3、約 ${tg.approx_mb || 470}MB、初回に取得）にかけて、髪の色・目の色などを 1 人ずつ読みます。`));
+  const kvx = el("dl", "kv");
+  const putx = (k, v) => { kvx.appendChild(el("dt", null, k)); kvx.appendChild(el("dd", null, v)); };
+  putx("近所の表", st.graph && st.graph.file ? `あり（${st.graph.size_mb} MB）` : "まだ");
+  putx("特徴を読むモデル", tg.ready ? ("あり" + (tg.env ? `（${tg.env.device === "cpu" ? "CPU" : devLabel(tg.env.device)} で読む${tg.env.error ? "。" + tg.env.error : ""}）` : "")) : "まだ（押すと取りに行きます）");
+  putx("読んだ顔", `${fmt(st.traits)} / ${fmt(st.instances)} 人`);
+  bx.appendChild(kvx);
+  const rx = el("div", "row"); rx.style.marginTop = "10px";
+  const xb = el("button", doneX ? "btn" : "btn primary", aj.running && ["extras","traits","graph"].includes(aj.kind) ? "回っています…" : "足りない分を回す");
+  xb.disabled = !!aj.running || !st.instances;
+  xb.onclick = async () => { xb.disabled = true; try{ const r = await post("/api/chara/job", {kind: "extras"}); if(!r.ok) toast(r.error, "bad"); pollJobs(); }catch(e){ fail(e); } };
+  rx.appendChild(xb);
+  bx.appendChild(rx);
+  page.appendChild(bx);
 
   /* 4. 名前 */
   const b4 = el("div", "box");
@@ -1432,10 +1538,11 @@ VIEWS.chars = async (page) => {
     const a = el("a", "pcard"); a.href = "#/char/" + c.id;
     a.appendChild(coverRow(c.cover));
     const b = el("div", "body");
-    const t = el("div", "t"); t.append(el("b", null, c.name), el("span", "num", `${fmt(c.confirmed + c.auto)} 枚`));
+    const t = el("div", "t"); t.append(el("b", null, (c.star ? "★ " : "") + c.name), el("span", "num", `${fmt(c.confirmed + c.auto)} 枚`));
     b.appendChild(t);
     const cs = el("div", "counts");
-    cs.appendChild(el("span", null, `確定 ${fmt(c.confirmed)}`));
+    if(c.audit === "pending") cs.appendChild(el("span", "hot", "洗い直し待ち"));
+    cs.appendChild(el("span", null, `確定 ${fmt(c.confirmed)}（見た ${fmt(c.seen)}）`));
     cs.appendChild(el("span", null, `自動 ${fmt(c.auto)}`));
     if(c.review) cs.appendChild(el("span", "hot", `確認待ち ${fmt(c.review)}`));
     if(c.outliers) cs.appendChild(el("span", "warn", `浮いている ${fmt(c.outliers)}`));
@@ -1448,7 +1555,8 @@ VIEWS.chars = async (page) => {
 
 /* ── 1 人のキャラ ─────────────────────── */
 const TABS = [
-  ["confirmed", "確定"], ["auto", "自動"], ["review", "確認待ち"], ["rejected", "否"], ["outlier", "浮いている"],
+  ["confirmed", "確定"], ["seen", "見本（見た）"], ["bulk", "まとめて"], ["auto", "自動"], ["review", "確認待ち"],
+  ["rejected", "否"], ["outlier", "浮いている"],
 ];
 VIEWS.char = async (page, r) => {
   const cid = r.id;
@@ -1467,7 +1575,10 @@ VIEWS.char = async (page, r) => {
       if(await act({kind: "rename", id: cid, name: v})){ await loadChars(); render(true); }
     }
   };
-  head.append(back, nm, el("span", "sub", `確定 ${fmt(c.confirmed)} ・ 自動 ${fmt(c.auto)}`));
+  const stb = el("button", "starbtn" + (c.star ? " on" : ""), c.star ? "★" : "☆");
+  stb.title = c.star ? "主要キャラ（★）: 全部きっちり仕分ける子。押すと外す" : "主要キャラ（★）にする: 残りのまとまりが 0 になるまで案内します";
+  stb.onclick = async () => { if(await act({kind: "star", id: cid, on: !c.star})){ await loadChars(); render(true); } };
+  head.append(back, stb, nm, el("span", "sub", `確定 ${fmt(c.confirmed)}（見た ${fmt(c.seen)}）・ 自動 ${fmt(c.auto)}`));
   const sp = el("div"); sp.style.flex = "1"; head.appendChild(sp);
   head.appendChild(staleLink());
   const led = el("a", "tool", "台帳でこの子の絵を見る"); led.href = "/?chara=" + encodeURIComponent(c.name);
@@ -1489,38 +1600,49 @@ VIEWS.char = async (page, r) => {
   };
   head.append(led, mg, ex, del);
   page.appendChild(head);
+  if(c.audit === "pending"){
+    const nb = el("div", "box leftnote");
+    nb.style.borderLeftColor = "var(--lamp)";
+    nb.appendChild(el("div", "d", "v3.0 にしたので、この子の見本を選び直してください（数十枚に × を付けるだけです）。済むまでこの子の「自動」は止めて、確認待ちどまりにしています。"));
+    const go = el("a", "btn primary", "見本の洗い直し"); go.href = "#/audit/" + cid;
+    nb.appendChild(go); page.appendChild(nb);
+  }
+  page.appendChild(await progressBox(c));
   page.appendChild(charInfoBox(c, sheet));
   page.appendChild(loraBox(c));
   page.appendChild(outfitBox(c.name));
 
   // タブ
   const tabs = el("div", "tabs");
-  const cnts = {confirmed: c.confirmed, auto: c.auto, review: c.review, rejected: c.rejected, outlier: c.outliers};
+  const cnts = {confirmed: c.confirmed, seen: c.seen, bulk: c.bulk, auto: c.auto, review: c.review, rejected: c.rejected, outlier: c.outliers};
   for(const [k, lab] of TABS){
     if(k === "outlier" && !c.outliers && tab !== "outlier") continue;
+    if(k === "bulk" && !c.bulk && tab !== "bulk") continue;
     const a = el("a", tab === k ? "on" : ""); a.href = `#/char/${cid}?tab=${k}`;
     a.append(lab, el("span", "num", fmt(cnts[k] || 0)));
     tabs.appendChild(a);
   }
   page.appendChild(tabs);
   const expl = {
-    confirmed: "人が確定した顔。判定の見本になります。間違いを見つけたら選んで直してください。",
+    confirmed: "人が確定した顔（見た＋まとめて）。間違いを見つけたら選んで直してください。",
+    seen: "画面で見て確定した顔。判定の見本になるのはこの顔だけです（v3.0）。",
+    bulk: "まとめて入れた確定（見ていないページの分・注文ごと入れた分）。この子の絵として数えますが、見本にはしません。違う顔に × を付けて「× 以外を見本にする」を押すと、このページの顔が見本になります。",
     auto: "機械が自信を持って入れた顔。「遠い順」で怪しい顔から見て、違う顔に × を付けてから確定すると、見本が増えて判定がさらに確かになります。",
     review: "機械が迷った顔。違う顔に × を付けて確定してください。何千枚もあるときは「かたまりで」がおすすめです。",
     rejected: "「この子ではない」とした顔。機械はこれに近い顔を自動では入れません。",
     outlier: "確定した顔のうち、ほかの確定と離れている顔。うっかり確定の見直し用です。",
   }[tab];
   page.appendChild(el("p", "lead", expl));
-  const isX = ["auto", "review", "outlier"].includes(tab);
-  const orders = (tab === "confirmed" || tab === "rejected")
+  const isX = ["auto", "review", "outlier", "bulk"].includes(tab);
+  const orders = (["confirmed", "rejected", "seen", "bulk"].includes(tab))
     ? [["score", "ふつう"], ["group", "似た顔ごと"], ["new", "新しい順"], ["old", "古い順"], ["name", "ファイル名順"]]
     : [["far", "遠い順（怪しい順）"], ["score", "近い順"], ["group", "似た顔ごと（怪しいかたまりから）"], ["new", "新しい順"], ["old", "古い順"], ["name", "ファイル名順"]];
   const cnt = el("span", "cnt");
   const fb = new FaceBrowser({
     kind: "char-" + tab, src: {type: "char", id: cid, state: tab}, mode: isX ? "x" : "s", groups: true,
     view: "faces", orders, order: orders[0][0],
-    label: f => tab === "review" ? f.reason : (tab === "auto" && f.score != null ? f.score.toFixed(3) : null),
-    empty: "ここには顔がありません。", onchange: () => paint(),
+    label: f => tab === "review" ? f.reason : (tab === "auto" ? (f.reason || (f.score != null ? f.score.toFixed(3) : null)) : null),
+    empty: "ここには顔がありません。", onchange: () => paint(), showHow: tab === "confirmed",
   });
   S.fb = fb;
   page.appendChild(fb.root);
@@ -1534,7 +1656,15 @@ VIEWS.char = async (page, r) => {
     if(v) afterAct(await act({kind: "move", ids, to: {name: v}}));
   };
   let scope = null, main = null;
-  if(isX){
+  if(tab === "bulk"){
+    main = B("× 以外を見本にする（このページ）", "primary", "page", async () => {
+      const shown = seenOf(fb.pageIds());
+      if(!shown.length){ toast("画面に出た顔がまだありません。ページを見てから押してください", "bad"); return; }
+      afterAct(await act({kind: "audit_more", id: cid, ids: shown, reject: fb.markedIds().filter(i => shown.includes(i))}));
+    }, "このページで画面に出た顔を「見た」にします（× は否）");
+    bar.append(cnt, main, el("span", "sep"),
+      B("× を別のキャラへ…", "", "marked", () => moveTo(fb.markedIds())));
+  }else if(isX){
     scope = scopeSeg(fb, () => paint());
     main = B("", "primary", "scope", async () => {
       const sc = scope.value(), n = scopeCount(fb, sc);
@@ -1577,7 +1707,8 @@ VIEWS.char = async (page, r) => {
     }
     for(const b of btns){
       const nd = b.dataset.need;
-      b.disabled = (nd === "marked" && !fb.count()) || (nd === "scope" && (!fb.total || scopeCount(fb, scope.value()) <= 0 && !fb.count()));
+      b.disabled = (nd === "marked" && !fb.count()) || (nd === "page" && !fb.faces.length) ||
+                   (nd === "scope" && (!fb.total || scopeCount(fb, scope.value()) <= 0 && !fb.count()));
     }
   }
   await fb.reload();
@@ -1674,6 +1805,13 @@ function charInfoBox(c, sheet){
   if(prof.length) for(const p of prof){ const ch = el("span", "chip" + (p.strong ? " strong" : ""), `${p.label} ${Math.round(p.share * 100)}%`); ch.title = p.strong ? "確かな書き分け: 食い違う絵は自動では入れません" : `${p.n} 枚から`; pc.appendChild(ch); }
   else pc.appendChild(el("span", "hint", "まだ分かりません"));
   col1.appendChild(pc);
+  const tr = sheet.traits || [];
+  const tp = el("div", "plate bare", "ふだんの特徴（絵から読んだもの）"); tp.style.marginTop = "10px";
+  col1.appendChild(tp);
+  const tc = el("div", "chips"); tc.style.marginTop = "5px";
+  if(tr.length) for(const t of tr){ const ch = el("span", "chip" + (t.strong ? " strong" : ""), `${t.label} ${Math.round(t.share * 100)}%`); ch.title = t.strong ? "確かな特徴: 食い違う顔は自動では入れません（設定で入にしたとき）" : `${t.n} 枚から`; tc.appendChild(ch); }
+  else tc.appendChild(el("span", "hint", "まだ読んでいません（解析の「特徴を読む」）"));
+  col1.appendChild(tc);
   const col2 = el("div"); col2.style.flex = "1"; col2.style.minWidth = "280px";
   const idt = (sheet.identity || {});
   col2.appendChild(el("div", "plate bare", "差し替えで入れる特徴語" + (idt.source === "manual" ? "（手で決めたもの）" : "（自動で選んだもの）")));
@@ -1916,8 +2054,8 @@ VIEWS.settings = async (page) => {
     // 判定の線
     const cal = st.calib || {};
     const b5 = el("div", "box"); b5.appendChild(el("h3", null, "判定の線（参考）"));
-    b5.appendChild(el("p", "lead", "機械が「自動」で入れる近さの上限です。モデルの公開値から始め、確定と否が増えるにつれて、" +
-      "別の子が混ざらない側へだけ厳しくします（緩めることはしません）。数字は小さいほど厳しい。"));
+    b5.appendChild(el("p", "lead", "機械が「自動」で入れる近さの上限です。v3.0 からは、手持ちの確定と否で答え合わせして、" +
+      "混入の見込みが目標以下になる所に引きます（モデルの公開値より緩めることはしません）。数字は小さいほど厳しい。くわしくは「成績表」。"));
     const bs = cal.base || {};
     const kv = el("dl", "kv");
     const put = (k, v) => { kv.appendChild(el("dt", null, k)); kv.appendChild(el("dd", "num", v)); };
@@ -1933,7 +2071,8 @@ VIEWS.settings = async (page) => {
       for(const k of ids){
         const p = per[k], c = S.chars.find(x => String(x.id) === k);
         const tr = el("tr");
-        tr.append(el("td", null, c ? c.name : "#" + k), el("td", "num", p.auto.toFixed(4)), el("td", "num", p.review.toFixed(4)),
+        tr.append(el("td", null, c ? c.name : "#" + k), el("td", "num", p.auto != null ? p.auto.toFixed(4) : "自動にしない"),
+                  el("td", "num", p.review != null ? p.review.toFixed(4) : "—"),
                   el("td", null, p.why || ""), el("td", "num", p.color != null ? p.color.toFixed(3) : "—"));
         t.appendChild(tr);
       }
@@ -2009,6 +2148,457 @@ VIEWS.settings = async (page) => {
   }
   b8.appendChild(kv8);
   page.appendChild(b8);
+};
+
+/* ══ v3.0 ═══════════════════════════════════════════════════════════════ */
+
+/* 進み具合（★ の子は「残りのまとまり」が 0 になるまで案内する） */
+async function progressBox(c){
+  const box = el("div", "box");
+  let p;
+  try{ p = await api(`/api/chara/progress/${c.id}`); }catch(e){ box.appendChild(el("div", "hint", "進み具合を読めませんでした")); return box; }
+  const h = el("h3"); h.append(c.star ? "進み具合（★ 主要キャラ: 全部きっちり）" : "進み具合");
+  box.appendChild(h);
+  const tot = Math.max(1, p.seen + p.bulk + p.auto + p.review);
+  const bar = el("div", "pbig");
+  for(const [k, n, t] of [["s", p.seen, "見た"], ["b", p.bulk, "まとめて"], ["a", p.auto, "自動"], ["r", p.review, "確認待ち"]]){
+    const i = el("i", k); i.style.width = (n / tot * 100) + "%"; i.title = `${t} ${fmt(n)}`; bar.appendChild(i);
+  }
+  const row = el("div", "prog");
+  const pv = (lab, n, sub) => { const d = el("div", "pv"); d.append(el("b", null, fmt(n))); d.append(el("span", null, lab + (sub || ""))); return d; };
+  row.append(pv("見た", p.seen), pv("まとめて", p.bulk), pv("自動", p.auto), pv("確認待ち", p.review), bar);
+  box.appendChild(row);
+  const r2 = el("div", "row"); r2.style.marginTop = "10px";
+  if(c.star || p.remaining){
+    const rem = el("span", "pv"); rem.className = "pv";
+    rem.innerHTML = `残りのまとまり <b>${fmt(p.remaining)}</b><span>注文 ${fmt(p.orders)}・似た顔のかたまり ${fmt(p.groups)}</span>`;
+    r2.appendChild(rem);
+  }
+  const nx = el("button", "btn primary", "次を片付ける");
+  nx.title = "残りを減らす効果の大きい順に出します（注文 → 似た顔のかたまり → 1 枚ずつ）";
+  nx.onclick = () => goNext(c.id);
+  r2.appendChild(nx);
+  const sm = el("button", "btn ghost", "抜き取り検査（自動から 50 枚）");
+  sm.title = "「自動」から無作為に 50 枚を出します。違う顔に × を付けると、混入の実際が成績表に残ります";
+  sm.disabled = !p.auto;
+  sm.onclick = () => newSample(c.id);
+  r2.appendChild(sm);
+  box.appendChild(r2);
+  if(c.star) box.appendChild(el("div", "hint", "★ の子は「自動」も最後は人が確かめます。1 枚ずつではなく、注文・かたまりごとに見本の列と合わない顔だけを見て確定すると「まとめて」に上がります。"));
+  return box;
+}
+async function goNext(cid){
+  let n;
+  try{ n = await api(`/api/chara/next/${cid}`); }catch(e){ return fail(e); }
+  if(n.kind === "audit") location.hash = "#/audit/" + cid;
+  else if(n.kind === "order") location.hash = `#/orders?character=${cid}&sig=${n.sig}`;
+  else if(n.kind === "groups"){ setPref(`char-${n.tab}.view`, "groups"); location.hash = `#/char/${cid}?tab=${n.tab}`; render(); }
+  else toast("この子の残りはありません", "good");
+}
+async function newSample(cid){
+  try{
+    const r = await post("/api/chara/sample/new", {id: cid, n: 50});
+    if(!r.ok) return toast(r.error || "できませんでした", "bad");
+    location.hash = "#/sample/" + r.id;
+  }catch(e){ fail(e); }
+}
+
+/* ── 見本の洗い直し ─────────────────────── */
+VIEWS.audit = async (page, r) => {
+  if(!r.id){
+    const d = await api("/api/chara/audit_queue");
+    const head = el("div", "head"); head.appendChild(el("h2", null, "見本の洗い直し")); page.appendChild(head);
+    page.appendChild(el("p", "lead", "v2.5 までの確定は「見たかどうか」の記録がないので、いったん全部「まとめて」（見本にしない）にしてあります。" +
+      "キャラごとに、見本の候補（互いに近く、別の子が近くにいない顔）を数十枚並べるので、違う顔に × を付けて「これを見本にする」を押してください。" +
+      "済むまで、その子の「自動」は止めて確認待ちどまりにしています。★ の子から順に並んでいます。"));
+    if(!(d.queue || []).length){ page.appendChild(el("div", "empty", "洗い直しを待っている子はいません。")); return; }
+    const list = el("div", "glist");
+    for(const q of d.queue){
+      const row = el("div", "grow"); const h = el("div", "gh");
+      h.append(el("b", "", (q.star ? "★ " : "") + q.name), el("span", "num", `確定 ${fmt(q.confirmed)} 枚`));
+      const go = el("a", "btn primary", "洗い直す"); go.href = "#/audit/" + q.id; h.appendChild(go);
+      row.appendChild(h); list.appendChild(row);
+    }
+    page.appendChild(list);
+    return;
+  }
+  const cid = r.id;
+  const info = await api(`/api/chara/audit/${cid}`);
+  if(info.error){ page.appendChild(el("div", "empty", info.error)); return; }
+  const head = el("div", "head");
+  const back = el("a", "tool", "← 洗い直し"); back.href = "#/audit";
+  head.append(back, el("h2", null, `${info.star ? "★ " : ""}${info.name} の見本`), el("span", "sub", `確定 ${fmt(info.n)}（見た ${fmt(info.seen)}）`));
+  const sp = el("div"); sp.style.flex = "1"; head.appendChild(sp);
+  const ch = el("a", "tool", "キャラの画面へ"); ch.href = "#/char/" + cid; head.appendChild(ch);
+  page.appendChild(head);
+  if(!info.graph) page.appendChild(el("div", "hint", "（近所の表がまだ無いので、名前の付いた顔の中だけで比べています。解析の「近所の表」が済むと、もっと確かになります）"));
+
+  /* 1. 芯 */
+  const b1 = el("div", "box");
+  const h1 = el("h3"); h1.append("1. 見本にする顔", el("span", "st " + (info.audit === "pending" ? "now" : "done"), info.audit === "pending" ? "まだ" : "済み"));
+  b1.appendChild(h1);
+  b1.appendChild(el("p", "lead", "確定の中から、互いに近く、別の子・否が近くにいない顔を選びました。違う子の顔に × を付けて「これを見本にする」を押してください（× は「この子ではない」になります）。"));
+  const cnt1 = el("span", "cnt");
+  const fb1 = new FaceBrowser({kind: "audit-core", static: info.core_faces || [], mode: "x", orders: [],
+    onchange: () => { cnt1.innerHTML = `× <b>${fmt(fb1.count())}</b> 枚`; ok1.textContent = `これを見本にする（${fmt((info.core_faces || []).length - fb1.count())} 枚）`; }});
+  fb1.size = 1000;
+  b1.appendChild(fb1.root);
+  const bar1 = el("div", "row"); bar1.style.marginTop = "10px";
+  const ok1 = el("button", "btn primary", "これを見本にする");
+  ok1.disabled = !(info.core_faces || []).length;
+  ok1.onclick = async () => {
+    const ids = (info.core_faces || []).map(f => f.instance_id);
+    const res = await act({kind: "audit_core", id: cid, ids, reject: fb1.markedIds()});
+    if(res){ await loadStatus(); render(true); }
+  };
+  bar1.append(cnt1, ok1);
+  b1.appendChild(bar1);
+  page.appendChild(b1);
+  await fb1.reload();
+
+  /* 2. 怪しい顔 */
+  const b2 = el("div", "box");
+  const h2 = el("h3"); h2.append("2. 怪しい顔（怪しい順）", el("span", "st", `残り ${fmt(info.sus_left)} 枚`));
+  b2.appendChild(h2);
+  b2.appendChild(el("p", "lead", "確定のうち、近所に別の子・否がいる顔や、特徴が多数派と食い違う顔から並べています。違う顔に × を付けて「× 以外は本人（このページ）」を押すと、× は否に、残りは「見た」（見本）になります。" +
+    "全部見なくてもかまいません（見ていない分は「まとめて」のまま、この子の絵として数えます）。"));
+  const cnt2 = el("span", "cnt");
+  const fb2 = new FaceBrowser({kind: "audit-sus", src: {type: "audit", id: cid}, mode: "x", groups: true,
+    orders: [["sus", "怪しい順"], ["group", "似た顔ごと"], ["new", "新しい順"], ["old", "古い順"]], order: "sus",
+    empty: "怪しい顔はもうありません。", onchange: () => { cnt2.innerHTML = `× <b>${fmt(fb2.count())}</b> 枚`; ok2.disabled = !fb2.faces.length; }});
+  b2.appendChild(fb2.root);
+  const bar2 = el("div", "actbar");
+  const ok2 = el("button", "btn primary", "× 以外は本人（このページ）");
+  ok2.onclick = async () => {
+    const shown = seenOf(fb2.pageIds());
+    if(!shown.length){ toast("画面に出た顔がまだありません", "bad"); return; }
+    const res = await act({kind: "audit_more", id: cid, ids: shown, reject: fb2.markedIds().filter(i => shown.includes(i))});
+    if(res){ fb2.clearMarks(); await fb2.reload(); }
+  };
+  bar2.append(cnt2, ok2);
+  b2.appendChild(bar2);
+  page.appendChild(b2);
+  await fb2.reload();
+};
+
+/* ── 注文で仕分ける ─────────────────────── */
+VIEWS.orders = async (page, r) => {
+  await loadChars();
+  const cid = r.q.get("character") ? +r.q.get("character") : null;
+  const multi = r.q.get("multi") === "1";
+  const off = +(r.q.get("offset") || 0);
+  const d = await api(`/api/chara/orders?limit=20&offset=${off}` + (cid ? `&character=${cid}` : "") + (multi ? "&multi=1" : ""));
+  const head = el("div", "head");
+  head.append(el("h2", null, multi ? "注文で仕分ける（何人もいる絵）" : "注文で仕分ける"), el("span", "sub", `${fmt(d.total)} 個の注文・${fmt(d.images)} 枚`));
+  const sp = el("div"); sp.style.flex = "1"; head.appendChild(sp);
+  const sel = el("select", "txt"); sel.title = "見立てのキャラで絞る";
+  const o0 = el("option", null, "全部のキャラ"); o0.value = ""; sel.appendChild(o0);
+  for(const c of S.chars){ const o = el("option", null, (c.star ? "★ " : "") + c.name); o.value = c.id; if(c.id === cid) o.selected = true; sel.appendChild(o); }
+  sel.onchange = () => { location.hash = `#/orders?multi=${multi ? 1 : 0}` + (sel.value ? `&character=${sel.value}` : ""); };
+  const sw = el("a", "tool", multi ? "1 人の絵の注文へ" : "何人もいる絵の注文へ"); sw.href = `#/orders?multi=${multi ? 0 : 1}`;
+  head.append(sel, sw);
+  page.appendChild(head);
+  page.appendChild(el("p", "lead", multi
+    ? "同じ注文で作った、何人も写っている絵です。「左から」の名前を入れて決めると、頭の数が同じ絵を左から順に確定します。立ち位置が入れかわる注文は、決めたあとは顔で割り当て、合わない絵だけが確認待ちに出ます。"
+    : "同じ注文（同じプロンプト・LoRA・参照画像）の絵は、写っている子も同じです。1 行が 1 つの注文。見立てと合わない顔に × を付けてから「この注文は〇〇」で全部確定します。" +
+      "見本の列と、合わない顔として画面に出た分は「見た」、残りは「まとめて」になります。決めた注文にあとから来た絵は、顔が食い違わないかぎり自動で入ります。"));
+  if(!d.orders.length){ page.appendChild(el("div", "empty", "片付いていない注文はありません（同じ注文の絵が 2 枚以上あるものだけ並びます）。")); return; }
+  const want = r.q.get("sig");
+  for(const o of d.orders){
+    const row = el("div", "orow"); row.dataset.sig = o.sig;
+    const h = el("div", "oh");
+    const g = o.guess_name ? `${o.star ? "★ " : ""}${o.guess_name} ${Math.round(o.share * 100)}%` : "見立てなし";
+    h.append(el("b", null, g), el("span", "num", `${fmt(o.images)} 枚・残り ${fmt(o.open)}`));
+    if(o.decided) h.appendChild(el("span", "chip good", "決めた: " + o.decided.join("・")));
+    if(o.mismatch_n) h.appendChild(el("span", "chip warn", `合わない顔 ${fmt(o.mismatch_n)}`));
+    row.appendChild(h);
+    const marks = new Set();
+    const strip = (faces, markable) => {
+      const st = el("div", "ostrip");
+      for(const f of faces){
+        const t = el("div", "face"); t.dataset.id = f.instance_id;
+        const im = el("img"); im.src = headSrc(f); im.loading = "lazy"; im.alt = ""; t.appendChild(im);
+        if(f.reason) t.appendChild(el("span", "tagl", f.reason));
+        watchSeen(t);
+        t.title = (f.filename || "") + (markable ? "\nクリックで ×（この子ではない）" : "") + "\n右クリック: 詳しく見る";
+        t.addEventListener("contextmenu", e => { e.preventDefault(); openFace(f.instance_id); });
+        if(markable) t.onclick = () => { const id = f.instance_id; if(marks.has(id)) marks.delete(id); else marks.add(id); t.classList.toggle("x", marks.has(id)); };
+        st.appendChild(t);
+      }
+      return st;
+    };
+    row.appendChild(el("div", "lbl", "見本の列"));
+    row.appendChild(strip(o.sample_faces || [], true));
+    if((o.mismatch_faces || []).length){
+      row.appendChild(el("div", "lbl", `見立てと合わない顔（${fmt(o.mismatch_n)}）`));
+      row.appendChild(strip(o.mismatch_faces, true));
+    }
+    const foot = el("div", "ofoot");
+    const inp = el("input", "txt"); inp.style.width = multi ? "320px" : "220px";
+    inp.placeholder = multi ? "左から（例: ルル, ピナ）" : "この子の名前";
+    inp.value = multi ? "" : (o.guess_name || "");
+    inp.setAttribute("list", "names-dl-o");
+    const ok = el("button", "btn primary", multi ? "この注文は（左から）" : "この注文は この子");
+    ok.onclick = async () => {
+      const v = inp.value.trim();
+      if(!v){ inp.focus(); return; }
+      const shown = [...(o.sample_faces || []), ...(o.mismatch_faces || [])].map(f => f.instance_id).filter(i => SEEN.has(i));
+      let res;
+      if(multi){
+        const names = v.split(/[,、，・\s]+/).filter(Boolean);
+        res = await act({kind: "order_multi", sig: o.sig, chars: names, seen: shown, reject: [...marks]});
+      }else{
+        res = await act({kind: "order", sig: o.sig, to: charByName(v) ? {id: charByName(v).id} : {name: v}, seen: shown, reject: [...marks]});
+      }
+      if(res){ row.classList.add("done"); ok.disabled = true; await loadChars(); }
+    };
+    inp.addEventListener("keydown", e => { if(e.key === "Enter"){ e.preventDefault(); ok.click(); } });
+    const open = el("button", "tool", "全部の顔を見る");
+    open.onclick = () => { location.hash = `#/order/0?sig=${o.sig}`; };
+    foot.append(inp, ok, open);
+    row.appendChild(foot);
+    page.appendChild(row);
+    if(want && want === o.sig) setTimeout(() => row.scrollIntoView({block: "start"}), 50);
+  }
+  const dl = el("datalist"); dl.id = "names-dl-o";
+  for(const c of S.chars){ const o = el("option"); o.value = c.name; dl.appendChild(o); }
+  page.appendChild(dl);
+  const pg = el("div", "pager");
+  const prev = el("button", "tool", "← 前の 20 件"); prev.disabled = off <= 0;
+  prev.onclick = () => { location.hash = `#/orders?multi=${multi ? 1 : 0}&offset=${Math.max(0, off - 20)}` + (cid ? `&character=${cid}` : ""); };
+  const next = el("button", "tool", "次の 20 件 →"); next.disabled = off + 20 >= d.total;
+  next.onclick = () => { location.hash = `#/orders?multi=${multi ? 1 : 0}&offset=${off + 20}` + (cid ? `&character=${cid}` : ""); };
+  pg.append(prev, el("span", "hint", `${fmt(off + 1)}〜${fmt(Math.min(d.total, off + 20))} / ${fmt(d.total)}`), next);
+  page.appendChild(pg);
+};
+/* 1 つの注文の顔を全部 */
+VIEWS.order = async (page, r) => {
+  const sig = r.q.get("sig");
+  const head = el("div", "head");
+  const back = el("a", "tool", "← 注文"); back.href = "#/orders";
+  head.append(back, el("h2", null, "注文の顔"));
+  page.appendChild(head);
+  const fb = new FaceBrowser({kind: "order", src: {type: "order", sig}, mode: "x", groups: true,
+    orders: [["given", "古い順"], ["group", "似た顔ごと"]], order: "given", label: f => f.state ? ({confirmed: "確定", auto: "自動", review: "確認待ち"})[f.state] : null});
+  S.fb = fb;
+  page.appendChild(fb.root);
+  const bar = el("div", "actbar");
+  const inp = el("input", "txt"); inp.placeholder = "この子の名前"; inp.style.width = "220px";
+  const ok = el("button", "btn primary", "× 以外をこの注文の子として確定");
+  ok.onclick = async () => {
+    const v = inp.value.trim(); if(!v){ inp.focus(); return; }
+    const res = await act({kind: "order", sig, to: charByName(v) ? {id: charByName(v).id} : {name: v}, seen: seenOf(), reject: fb.markedIds()});
+    if(res){ fb.clearMarks(); await fb.reload(); }
+  };
+  bar.append(inp, ok);
+  page.appendChild(bar);
+  await fb.reload();
+};
+
+/* ── 成績表 ─────────────────────────────── */
+const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+VIEWS.score = async (page) => {
+  const [d] = await Promise.all([api("/api/chara/scorecard"), loadStatus()]);
+  const head = el("div", "head"); head.appendChild(el("h2", null, "成績表"));
+  const sp = el("div"); sp.style.flex = "1"; head.appendChild(sp);
+  const dg = el("button", "btn", "診断を書き出す");
+  dg.title = "判定の決め方ごとに、同じ物差し（手持ちの確定と否）で混入と取りこぼしを測り、数字だけのレポートを data に書き出します（絵・ファイル名・プロンプトは入れません）";
+  dg.onclick = async () => { dg.disabled = true; try{ const r = await post("/api/chara/job", {kind: "diag"}); if(!r.ok) toast(r.error, "bad"); else toast("診断を始めました（数分かかることがあります）"); pollJobs(); }catch(e){ fail(e); } };
+  head.appendChild(dg);
+  page.appendChild(head);
+  const set = d.settings || {};
+  page.appendChild(el("p", "lead", `混入の見込み＝その子の「自動」のうち別の子がいそうな割合。取りこぼしの見込み＝本人なのに「自動」に入らない割合。` +
+    `確定と否を 5 つに分け、4 つで判定して残り 1 つで答え合わせして測ります。キャラごとの線は、混入の見込みが目標（${pct(set.target_mix)}）以下になる所に引きます。根拠が足りなくて測れない子は、見た目では自動にしません。`));
+  const t = el("table", "t scoret");
+  t.innerHTML = "<tr><th></th><th>キャラ</th><th>見た</th><th>まとめて</th><th>自動</th><th>確認待ち</th><th>否</th><th>線</th><th>混入の見込み</th><th>取りこぼし</th><th>うち何人もいる絵（混入／取りこぼし）</th><th>根拠（本人／ちがう顔）</th><th>抜き取り検査</th><th></th></tr>";
+  for(const c of d.chars || []){
+    const tr = el("tr");
+    const nm = el("td"); const a = el("a", null, c.name); a.href = "#/char/" + c.id; nm.appendChild(a);
+    const sm = c.sample;
+    const smTxt = sm ? `${fmt(sm.bad)}/${fmt(sm.n)} = ${pct(sm.mix)}（${pct(sm.ci[0])}〜${pct(sm.ci[1])}）` : "—";
+    const mixCls = c.mix != null && set.target_mix != null && c.mix > set.target_mix ? "bad" : c.mix != null ? "good" : "";
+    tr.append(el("td", "star", c.star ? "★" : ""), nm, el("td", "num", fmt(c.seen)), el("td", "num", fmt(c.bulk)),
+      el("td", "num", fmt(c.auto)), el("td", "num", fmt(c.review)), el("td", "num", fmt(c.rejected)),
+      el("td", "num", c.line != null ? c.line.toFixed(4) : (c.audit === "pending" ? "洗い直し待ち" : "—")),
+      el("td", "num " + mixCls, c.measurable ? pct(c.mix) : "測れません"), el("td", "num", c.measurable ? pct(c.miss) : "—"),
+      el("td", "num", c.multi && c.multi.n_pos ? `${pct(c.multi.mix)}／${pct(c.multi.miss)}（${fmt(c.multi.n_pos)} 人）` : "—"),
+      el("td", "num", c.n_pos != null ? `${fmt(c.n_pos)}／${fmt(c.n_neg)}` : "—"), el("td", "num", smTxt));
+    const btd = el("td"); const sb = el("button", "tool", "50 枚を検査"); sb.disabled = !c.auto; sb.onclick = () => newSample(c.id); btd.appendChild(sb);
+    tr.appendChild(btd);
+    if(c.why) tr.title = c.why;
+    t.appendChild(tr);
+  }
+  const wrap = el("div", "box"); wrap.style.overflowX = "auto"; wrap.appendChild(t);
+  wrap.appendChild(el("div", "hint", "線の欄にカーソルを置くと、線を引いた理由が出ます。抜き取り検査の（）は 95% の幅。"));
+  page.appendChild(wrap);
+
+  // 判定の決め方（採用の決まり: 診断で確かめてから入にする）
+  const b2 = el("div", "box"); b2.appendChild(el("h3", null, "判定の決め方"));
+  b2.appendChild(el("p", "lead", "v3.0 で足した決め方は、作者の PC の診断で「混入が減り、取りこぼしが大きく増えない」ことを確かめてから入にします。それまでは、ここで切り替えて比べられます。"));
+  const toggles = [["use_crowd", "その他大勢と比べる", "全部の顔の中で近い順に 30 枚を取り、その子の見本が先に来て、別の子・否が混ざらないときだけ自動にします（名前のない子の紛れ込みに効きます）"],
+                   ["use_traits", "絵から読んだ特徴", "髪の色・長さ・目の色・ツノ・獣耳・眼鏡・肌が、その子のふだんの特徴と食い違えば自動にしません（白黒の絵では色を使いません）"],
+                   ["use_learned", "学んだ物差し（★ の子）", "★ の子で見本と否が十分あるとき、近さ・近所の顔ぶれ・特徴・色を合わせた点数で決めます"]];
+  for(const [k, lab, help] of toggles){
+    const l = el("label", "row"); l.style.cursor = "pointer"; l.style.marginBottom = "6px";
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = !!set[k];
+    cb.onchange = async () => { try{ const r = await post("/api/chara/settings", {[k]: cb.checked}); if(r.ok) toast("変えました。判定し直しています", "good"); pollJobs(); }catch(e){ fail(e); } };
+    l.append(cb, el("b", null, lab), el("span", "hint", help));
+    b2.appendChild(l);
+  }
+  const tr2 = el("div", "row");
+  const ti = el("input", "txt"); ti.type = "number"; ti.step = "0.5"; ti.min = "0.5"; ti.max = "20"; ti.style.width = "80px";
+  ti.value = set.target_mix != null ? (set.target_mix * 100).toFixed(1) : "2";
+  const tb = el("button", "tool", "保存");
+  tb.onclick = async () => { const v = Math.max(0.1, Math.min(20, +ti.value || 2)) / 100; try{ const r = await post("/api/chara/settings", {target_mix: v}); if(r.ok) toast("目標を変えました。判定し直しています", "good"); pollJobs(); }catch(e){ fail(e); } };
+  const jv = el("select", "txt");
+  for(const [v, lab] of [["v3", "v3 の決め方"], ["v2", "前の版（v2.5）の決め方 — 比べるとき用"]]){ const o = el("option", null, lab); o.value = v; if(v === (set.judge || "v3")) o.selected = true; jv.appendChild(o); }
+  jv.onchange = async () => { try{ await post("/api/chara/settings", {judge: jv.value}); toast("切り替えました。判定し直しています", "good"); pollJobs(); }catch(e){ fail(e); } };
+  tr2.append(el("span", "hint", "「自動」の混入の目標"), ti, el("span", "hint", "%"), tb, el("span", "sep"), jv);
+  b2.appendChild(tr2);
+  page.appendChild(b2);
+
+  // 前回の診断
+  const ld = d.last_diag;
+  const b3 = el("div", "box"); b3.appendChild(el("h3", null, "前回の診断"));
+  if(!ld){ b3.appendChild(el("div", "hint", "まだありません。「診断を書き出す」を押すと、判定の決め方ごとの比べと、入った理由の内訳を測ります。")); }
+  else{
+    b3.appendChild(el("div", "hint", `${new Date(ld.at * 1000).toLocaleString()}　→ ${ld.path || ""}　（答えにした確定: ${ld.labels === "seen" ? "見た確定だけ" : "確定ぜんぶ（洗い直しの前）"}）`));
+    const tt = el("table", "t"); tt.style.marginTop = "8px"; tt.style.maxWidth = "720px";
+    tt.innerHTML = "<tr><th>決め方</th><th>混入の見込み</th><th>取りこぼし</th><th>本人が入る／別人が入る</th></tr>";
+    const LAB = {v2: "前の版", base: "v3 の土台", crowd: "＋その他大勢", traits: "＋特徴", all: "＋全部（★ は学んだ物差し）"};
+    for(const [m, v] of Object.entries(ld.total || {})){
+      const r = el("tr"); r.append(el("td", null, LAB[m] || m), el("td", "num", pct(v.mix)), el("td", "num", pct(v.miss)), el("td", "num", `${fmt(v.tp)}／${fmt(v.fp)}`)); tt.appendChild(r);
+    }
+    b3.appendChild(tt);
+    if(ld.breakdown && Object.keys(ld.breakdown).length){
+      b3.appendChild(el("div", "plate bare", `否にした顔のうち、前の版なら自動に入る ${fmt(ld.v2_auto)} 組が、どこで止まるか`));
+      const c = el("div", "chips"); c.style.marginTop = "5px";
+      for(const [k, v] of Object.entries(ld.breakdown)) c.appendChild(el("span", "chip", `${k} ${fmt(v)}`));
+      b3.appendChild(c);
+    }
+  }
+  page.appendChild(b3);
+};
+
+/* ── 抜き取り検査 ───────────────────────── */
+VIEWS.sample = async (page, r) => {
+  const sid = r.id;
+  const all = (await api("/api/chara/samples")).samples || [];
+  const sm = all.find(x => x.id === sid);
+  await loadChars();
+  const c = sm ? S.chars.find(x => x.id === sm.character_id) : null;
+  const head = el("div", "head");
+  const back = el("a", "tool", "← 成績表"); back.href = "#/score";
+  head.append(back, el("h2", null, `抜き取り検査${c ? "（" + c.name + "）" : ""}`));
+  page.appendChild(head);
+  if(!sm){ page.appendChild(el("div", "empty", "その検査は見つかりません")); return; }
+  if(sm.done_at){
+    const b = el("div", "box");
+    b.appendChild(el("h3", null, "結果"));
+    b.appendChild(el("p", null, `× ${fmt(sm.bad)} / ${fmt(sm.n)} 枚 = 混入 ${pct(sm.mix)}（95% の幅 ${pct(sm.ci[0])}〜${pct(sm.ci[1])}）`));
+    b.appendChild(el("p", "hint", sm.expect != null ? `成績表の見込みは ${pct(sm.expect)} でした。` : "成績表の見込みはまだありませんでした。"));
+    page.appendChild(b);
+    return;
+  }
+  page.appendChild(el("p", "lead", "「自動」から無作為に選んだ顔です。この子ではない顔に × を付けて「付け終えた」を押してください。× は「この子ではない」に、残りは「見た」確定になります。結果は成績表に残ります。"));
+  const cnt = el("span", "cnt");
+  const fb = new FaceBrowser({kind: "sample", src: {type: "sample", id: sid}, mode: "x", orders: [["given", "そのまま"]], order: "given",
+    onchange: () => { cnt.innerHTML = `× <b>${fmt(fb.count())}</b> / ${fmt(fb.total)} 枚`; }});
+  S.fb = fb;
+  page.appendChild(fb.root);
+  const bar = el("div", "actbar");
+  const ok = el("button", "btn primary", "付け終えた");
+  ok.onclick = async () => {
+    const res = await act({kind: "sample_done", sample_id: sid, reject: fb.markedIds()});
+    if(res){ toast(`混入 ${pct(res.mix)}（95% の幅 ${pct(res.ci[0])}〜${pct(res.ci[1])}）` + (res.expect != null ? `／見込み ${pct(res.expect)}` : ""), "good", null, 10000); render(true); }
+  };
+  bar.append(cnt, ok);
+  page.appendChild(bar);
+  await fb.reload();
+};
+
+/* ── 何人もの絵（v3.1）: 絵ごとに確かめる ── */
+VIEWS.multi = async (page, r) => {
+  await loadChars();
+  const cid = r.q.get("character") ? +r.q.get("character") : null;
+  const off = +(r.q.get("offset") || 0);
+  const st = r.q.get("state") || "open";
+  const d = await api(`/api/chara/images?state=${st}&offset=${off}&limit=12` + (cid ? `&character=${cid}` : ""));
+  const head = el("div", "head");
+  head.append(el("h2", null, "何人もの絵"), el("span", "sub", `${fmt(d.total)} 枚`));
+  const sp = el("div"); sp.style.flex = "1"; head.appendChild(sp);
+  const sel = el("select", "txt");
+  const o0 = el("option", null, "全部のキャラ"); o0.value = ""; sel.appendChild(o0);
+  for(const c of S.chars){ const o = el("option", null, (c.star ? "★ " : "") + c.name); o.value = c.id; if(c.id === cid) o.selected = true; sel.appendChild(o); }
+  sel.onchange = () => { location.hash = `#/multi?state=${st}` + (sel.value ? `&character=${sel.value}` : ""); };
+  const sw = el("a", "tool", st === "open" ? "全部の絵を見る" : "確かめるものだけ"); sw.href = `#/multi?state=${st === "open" ? "all" : "open"}` + (cid ? `&character=${cid}` : "");
+  const og = el("a", "tool", "何人もいる絵の注文へ"); og.href = "#/orders?multi=1";
+  head.append(sel, sw, og);
+  page.appendChild(head);
+  page.appendChild(el("p", "lead", "何人も写っている絵を、絵ごとに確かめます。名前を選び直し、違う顔は ×、小さい顔・うしろの人は「その他の人」にして「この絵を確定」。同じ子は 1 枚に 1 回だけです（双子・分身の絵は「同じ子が何人いてもよい」）。"));
+  if(!d.images.length){ page.appendChild(el("div", "empty", "確かめる絵はありません。")); return; }
+  const names = S.chars.map(c => c.name);
+  for(const im of d.images){
+    const card = el("div", "mcard");
+    const left = el("div");
+    const mi = el("div", "mimg");
+    const img = el("img"); img.src = "/full/" + im.image_id; img.loading = "lazy"; img.alt = im.filename || ""; img.onerror = () => { img.src = "/thumb/" + im.image_id; };
+    mi.appendChild(img);
+    const state = new Map();
+    for(const f of im.faces){
+      state.set(f.instance_id, {to: f.name || "", x: false, minor: f.minor === 1 || f.minor === 3});
+      const bx = el("div", "bx " + (f.minor === 1 || f.minor === 3 ? "minor" : (f.state || "")));
+      Object.assign(bx.style, {left: f.x1 * 100 + "%", top: f.y1 * 100 + "%", width: (f.x2 - f.x1) * 100 + "%", height: (f.y2 - f.y1) * 100 + "%"});
+      bx.appendChild(el("span", "nl", f.name ? f.name + (f.state === "review" ? "？" : "") : (f.minor === 1 || f.minor === 3 ? "その他の人" : "—")));
+      bx.dataset.id = f.instance_id;
+      mi.appendChild(bx);
+    }
+    left.appendChild(mi);
+    left.appendChild(el("div", "hint", im.filename || ""));
+    const right = el("div", "mfaces");
+    for(const f of im.faces){
+      const s0 = state.get(f.instance_id);
+      const row = el("div", "mf");
+      const th = el("img"); th.src = headSrc(f); th.alt = ""; row.appendChild(th);
+      const inp = el("input", "txt"); inp.style.width = "140px"; inp.value = s0.to; inp.setAttribute("list", "names-dl-m"); inp.placeholder = "名前";
+      inp.oninput = () => { s0.to = inp.value.trim(); };
+      const xb = el("button", "tool", "×"); xb.title = "この子ではない";
+      xb.onclick = () => { s0.x = !s0.x; row.classList.toggle("x", s0.x); };
+      const mb = el("button", "tool", s0.minor ? "主役に戻す" : "その他の人");
+      mb.onclick = () => { s0.minor = !s0.minor; mb.textContent = s0.minor ? "主役に戻す" : "その他の人"; inp.disabled = s0.minor; };
+      inp.disabled = s0.minor;
+      row.append(inp, xb, mb, el("span", "hint", f.state ? (({confirmed: "確定", auto: "自動", review: "確認待ち"})[f.state] + (f.reason ? `（${f.reason}）` : "")) : ""));
+      right.appendChild(row);
+    }
+    const foot = el("div", "row");
+    const ok = el("button", "btn primary", "この絵を確定");
+    ok.onclick = async () => {
+      const faces = im.faces.map(f => { const s1 = state.get(f.instance_id); const c = charByName(s1.to);
+        return {iid: f.instance_id, to: s1.minor || s1.x ? null : (c ? c.id : (s1.to || null)), x: s1.x, x_char: f.character_id, minor: s1.minor && !(f.minor === 1 || f.minor === 3)}; });
+      const restore = im.faces.filter(f => (f.minor === 1 || f.minor === 3) && !state.get(f.instance_id).minor).map(f => f.instance_id);
+      if(restore.length) await act({kind: "minor", ids: restore, on: false});
+      const res = await act({kind: "image_set", image_id: im.image_id, faces});
+      if(res){ card.style.opacity = ".45"; ok.disabled = true; }
+    };
+    const tw = el("label", "row"); const twc = el("input"); twc.type = "checkbox"; twc.checked = !!im.allow_dupe;
+    twc.onchange = () => act({kind: "twins", image_id: im.image_id, on: twc.checked});
+    tw.append(twc, el("span", "hint", "同じ子が何人いてもよい（双子・分身）"));
+    const lk = el("a", "tool", "台帳で開く"); lk.href = "/?image=" + im.image_id;
+    foot.append(ok, tw, lk);
+    right.appendChild(foot);
+    card.append(left, right);
+    page.appendChild(card);
+  }
+  const dl = el("datalist"); dl.id = "names-dl-m";
+  for(const n of names){ const o = el("option"); o.value = n; dl.appendChild(o); }
+  page.appendChild(dl);
+  const pg = el("div", "pager");
+  const prev = el("button", "tool", "← 前へ"); prev.disabled = off <= 0;
+  prev.onclick = () => { location.hash = `#/multi?state=${st}&offset=${Math.max(0, off - 12)}` + (cid ? `&character=${cid}` : ""); };
+  const next = el("button", "tool", "次へ →"); next.disabled = off + 12 >= d.total;
+  next.onclick = () => { location.hash = `#/multi?state=${st}&offset=${off + 12}` + (cid ? `&character=${cid}` : ""); };
+  pg.append(prev, el("span", "hint", `${fmt(off + 1)}〜${fmt(Math.min(d.total, off + 12))} / ${fmt(d.total)}`), next);
+  page.appendChild(pg);
 };
 
 /* ── 書き出しの小窓 ───────────────────── */

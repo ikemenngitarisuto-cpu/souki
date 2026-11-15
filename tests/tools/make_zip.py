@@ -12,7 +12,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = ["起動.bat", "souki.py", "chara.py", "vision.py", "ui.html", "chara.html", "README.md",
+FILES = ["起動.bat", "souki.py", "chara.py", "vision.py", "traits.py", "judge.py", "orders.py", "sorting.py",
+         "multi.py", "ui.html", "chara.html", "README.md",
          "souki.ico", "souki_256.png", "chara.ico", "chara_256.png",
          "setup/setup.bat", "setup/環境を作り直す.bat", "setup/requirements.txt", "setup/requirements.in",
          "comfyui_node/souki_bridge/__init__.py", "comfyui_node/souki_bridge/web/souki_bridge.js"]

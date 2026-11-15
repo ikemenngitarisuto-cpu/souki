@@ -395,6 +395,12 @@ input:disabled{opacity:.4;cursor:not-allowed}
 #kaolink .rv.on{display:inline-block}
 #cjob{display:none;align-items:center;gap:7px}
 #cjob.on{display:flex}
+.faces .frow{display:flex;gap:10px;align-items:baseline;padding:2px 0;font-size:12px}
+.faces .fn{min-width:90px;font-weight:700}
+.faces .fs{color:var(--dim);font-size:11.5px}
+.faces .fs.maybe{color:var(--lamp)}
+select.cmode{margin-top:6px;width:100%;background:var(--sunk);border:1px solid var(--rule);border-radius:3px;
+  color:var(--dim);font-size:11px;padding:3px 4px}
 </style>
 </head>
 <body>
@@ -562,7 +568,8 @@ const el = (t,c,x)=>{const n=document.createElement(t); if(c)n.className=c; if(x
 const SEP = "\u0001";
 
 const S = {
-  facets:null, filters:{checkpoint:[],lora:[],tag:[],nottag:[],folder:[],chara:[]},
+  facets:null, filters:{checkpoint:[],lora:[],tag:[],nottag:[],folder:[],chara:[],heads:[]},
+  charaMode:"",
   dateFrom:"", dateTo:"", months:[], similarOf:null,
   text:"", sort:"new", dedup:false,
   offset:0, limit:120, total:0, items:[],
@@ -592,6 +599,7 @@ async function api(path, opts){
 /* ── レール（絞り込み） ──────────────────────────── */
 const GROUPS = [
   {key:"chara",      src:"characters",  label:"CHARACTER", cap:12},
+  {key:"heads",      src:"heads",       label:"PEOPLE",     cap:4},
   {key:"checkpoint", src:"checkpoints", label:"CHECKPOINT", cap:8},
   {key:"lora",       src:"loras",       label:"LORA",       cap:8},
   {key:"tag",        src:"tags",        label:"TAG",        cap:16},
@@ -613,7 +621,7 @@ function renderRail(){
       const neg = g.key==="tag" && S.filters.nottag.includes(item.v);
       const b = el("button","facet"+(on?" on":"")+(neg?" neg":""));
       b.appendChild(el("span","box"));
-      b.appendChild(el("span","nm", g.key==="chara" ? String(item.label||item.v)
+      b.appendChild(el("span","nm", (g.key==="chara" || g.key==="heads") ? String(item.label||item.v)
                         : g.key==="folder" ? (item.v||"(直下)") : shortName(item.v)));
       b.appendChild(el("span","ct", String(item.n)));
       b.title = String(g.key==="chara"
@@ -632,6 +640,16 @@ function renderRail(){
       m.onclick = ()=>{ S.expand[g.key] = !S.expand[g.key]; renderRail(); };
       wrap.appendChild(m);
     }
+    if(g.key === "chara"){
+      // ★ の子は「確定だけ」、ほかの子は「確定＋自動」が初期値。2 人以上選ぶと、全員が写っている絵
+      const sel = el("select","cmode");
+      for(const [v, lab] of [["", "★ は確定だけ・ほかは自動も"], ["auto", "★ の子も自動を含める"], ["maybe", "たぶん（確認待ち）も含める"]]){
+        const o = el("option", null, lab); o.value = v; if(v === S.charaMode) o.selected = true; sel.appendChild(o);
+      }
+      sel.title = "キャラで絞るときに、どこまで含めるか。何人か選ぶと、全員が写っている絵になります";
+      sel.onchange = ()=>{ S.charaMode = sel.value; reload(); };
+      wrap.appendChild(sel);
+    }
     box.appendChild(wrap);
   }
 }
@@ -639,7 +657,7 @@ function renderRail(){
 function toggle(key, val){
   const arr = S.filters[key];
   const i = arr.indexOf(val);
-  if(i >= 0) arr.splice(i,1); else arr.push(val);
+  if(i >= 0) arr.splice(i,1); else{ if(key === "heads") arr.length = 0; arr.push(val); }
   if(key==="tag"){ const j=S.filters.nottag.indexOf(val); if(j>=0) S.filters.nottag.splice(j,1); }
   if(key==="nottag"){ const j=S.filters.tag.indexOf(val); if(j>=0) S.filters.tag.splice(j,1); }
   reload();
@@ -656,8 +674,9 @@ function renderChips(){
     ch.appendChild(x); c.appendChild(ch);
   };
   const charaName = v => String(v);
-  for(const k of ["chara","checkpoint","lora","tag","folder"])
-    S.filters[k].forEach(v=>add(k, k==="chara" ? charaName(v) : v, false, k, v));
+  const headName = v => ({"1":"1 人","2":"2 人","3":"3 人以上"})[v] || v;
+  for(const k of ["chara","heads","checkpoint","lora","tag","folder"])
+    S.filters[k].forEach(v=>add(k === "heads" ? "people" : k, k==="chara" ? charaName(v) : k === "heads" ? headName(v) : v, false, k, v));
   S.filters.nottag.forEach(v=>add("nottag",v,true,"nottag",v));
   if(S.similarOf){
     const ch = el("div","chip");
@@ -692,6 +711,8 @@ function buildQuery(offset){
   const p = new URLSearchParams();
   for(const k of ["checkpoint","lora","tag","nottag","folder","chara"])
     if(S.filters[k].length) p.set(k, S.filters[k].join(SEP));
+  if(S.filters.heads.length) p.set("heads", S.filters.heads[0]);
+  if(S.charaMode) p.set("chara_mode", S.charaMode);
   if(S.text) p.set("text", S.text);
   if(S.dateFrom) p.set("date_from", S.dateFrom);
   if(S.dateTo) p.set("date_to", S.dateTo);
@@ -705,6 +726,8 @@ function tlParams(){
   const p = new URLSearchParams();
   for(const k of ["checkpoint","lora","tag","nottag","folder","chara"])
     if(S.filters[k].length) p.set(k, S.filters[k].join(SEP));
+  if(S.filters.heads.length) p.set("heads", S.filters.heads[0]);
+  if(S.charaMode) p.set("chara_mode", S.charaMode);
   if(S.text) p.set("text", S.text);
   return p.toString();
 }
@@ -1025,6 +1048,25 @@ function renderDetail(d){
       rl.appendChild(c);
     }
     b.appendChild(section(`参照画像 (${d.refs.length})`, rl));
+  }
+
+  // 写っている子（左から）。確認待ちは「たぶん」、小さい顔・うしろの人は「その他の人」
+  const fcs = d.faces || [];
+  if(fcs.length || d.order){
+    const box = el("div","faces");
+    for(const f of fcs){
+      const row = el("div","frow");
+      row.appendChild(el("span","fn", f.name ? (f.star ? "★ " : "") + f.name : "—"));
+      row.appendChild(el("span","fs" + (f.state === "review" ? " maybe" : ""), f.label));
+      box.appendChild(row);
+    }
+    if(d.order){
+      const o = el("div","frow");
+      o.appendChild(el("span","fn","注文"));
+      o.appendChild(el("span","fs", `同じ注文 ${d.order.n} 枚` + (d.order.decided ? `（決めた子: ${d.order.decided.join("・")}）` : "")));
+      box.appendChild(o);
+    }
+    b.appendChild(section("CHARACTERS", box));
   }
 
   // つながり: この絵の元（想起の差し替えの記録）と、この絵から作った絵
@@ -1884,7 +1926,7 @@ function alive(){
 alive(); setInterval(alive, 5000);
 window.addEventListener("pagehide", () => { try{ navigator.sendBeacon("/api/bye", ""); }catch(e){} });
 
-const UI_VERSION = "2.5.0";
+const UI_VERSION = "3.0.0";
 async function checkVersion(){
   try{
     const v = await api("/api/version");
