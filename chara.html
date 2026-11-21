@@ -378,7 +378,7 @@ function alive(){
 alive(); setInterval(alive, 5000);
 window.addEventListener("pagehide", () => { try{ navigator.sendBeacon("/api/bye", ""); }catch(e){} });
 
-const PAGE_VERSION = "3.0.0";
+const PAGE_VERSION = "3.0.1";
 const $ = s => document.querySelector(s);
 const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; };
 const fmt = n => (n == null ? "—" : Number(n).toLocaleString());
@@ -1281,21 +1281,23 @@ VIEWS.analysis = async (page) => {
   const bx = el("div", "box");
   const tg = st.tagger || {};
   const leftT = Math.max(0, (st.instances || 0) - (st.traits || 0));
-  const doneX = !!(st.graph && st.graph.file) && !leftT;
+  const doneX = !!(st.graph && st.graph.complete) && !leftT;
   const hx = el("h3"); hx.append("3b. 近所の表と、絵から読む特徴（v3.0）", el("span", "st " + (doneX ? "done" : "now"), doneX ? "済み" : leftT ? `残り ${fmt(leftT)} 人` : "まだ"));
   bx.appendChild(hx);
-  bx.appendChild(el("p", "lead", "判定の新しい決め方に使う材料を、今の解析とは別に裏で足します（CCIP の解析はやり直しません。止めても続きから）。" +
+  bx.appendChild(el("p", "lead", "判定の新しい決め方に使う材料を、今の解析とは別に裏で足します（CCIP の解析はやり直しません。止めても続きから。" +
+    "想起の窓を閉じると区切りのよいところで止まり、次に開いたとき続きから回ります。回っているあいだは、ほかのソフトを先にします）。" +
     `近所の表は全部の顔の近い順 30 枚。特徴は、頭と上半身の切り抜きをタグ読みのモデル（WD タガー v3、約 ${tg.approx_mb || 470}MB、初回に取得）にかけて、髪の色・目の色などを 1 人ずつ読みます。`));
   const kvx = el("dl", "kv");
   const putx = (k, v) => { kvx.appendChild(el("dt", null, k)); kvx.appendChild(el("dd", null, v)); };
-  putx("近所の表", st.graph && st.graph.file ? `あり（${st.graph.size_mb} MB）` : "まだ");
+  putx("近所の表", st.graph && st.graph.complete ? `あり（${st.graph.size_mb} MB）` : st.graph && st.graph.file ? "作りかけ（続きから作ります）" : "まだ");
   putx("特徴を読むモデル", tg.ready ? ("あり" + (tg.env ? `（${tg.env.device === "cpu" ? "CPU" : devLabel(tg.env.device)} で読む${tg.env.error ? "。" + tg.env.error : ""}）` : "")) : "まだ（押すと取りに行きます）");
   putx("読んだ顔", `${fmt(st.traits)} / ${fmt(st.instances)} 人`);
   bx.appendChild(kvx);
   const rx = el("div", "row"); rx.style.marginTop = "10px";
   const xb = el("button", doneX ? "btn" : "btn primary", aj.running && ["extras","traits","graph"].includes(aj.kind) ? "回っています…" : "足りない分を回す");
   xb.disabled = !!aj.running || !st.instances;
-  xb.onclick = async () => { xb.disabled = true; try{ const r = await post("/api/chara/job", {kind: "extras"}); if(!r.ok) toast(r.error, "bad"); pollJobs(); }catch(e){ fail(e); } };
+  xb.title = "近所の表と特徴の足りない分を回します。前に絵が見つからなかった顔（外付けのドライブを外していた等）も、もう一度読みます";
+  xb.onclick = async () => { xb.disabled = true; try{ const r = await post("/api/chara/job", {kind: "extras", retry: true}); if(!r.ok) toast(r.error, "bad"); pollJobs(); }catch(e){ fail(e); } };
   rx.appendChild(xb);
   bx.appendChild(rx);
   page.appendChild(bx);

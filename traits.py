@@ -34,7 +34,7 @@ from PIL import Image
 
 import vision as V
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 MODEL_TAG = "wd-swinv2-tagger-v3"      # c_traits.model に入れる名前（モデルを変えたら読み直す）
 
@@ -215,6 +215,8 @@ class Table:
                 d = json.loads(data)
             except Exception:
                 continue
+            if "x" in d:              # 絵が読めなかった顔（印だけ）
+                continue
             t.has[k] = True
             for f, v in (d.get("h") or {}).items():
                 if f in fi:
@@ -241,9 +243,10 @@ class Table:
 
     @staticmethod
     def signature(con) -> tuple:
-        r = con.execute("SELECT COUNT(*), COALESCE(MAX(at),0) FROM c_traits WHERE model=?",
-                        (MODEL_TAG,)).fetchone()
-        return (int(r[0]), float(r[1]))
+        """読んだ特徴が変わったかの目安（表を数えると全部読むので、書いたときに増やす印と最後の番号で見る）。"""
+        g = con.execute("SELECT val FROM meta WHERE key='traits_gen'").fetchone()
+        r = con.execute("SELECT COALESCE(MAX(rowid),0) FROM c_traits").fetchone()
+        return (g[0] if g else None, int(r[0]))
 
 
 # --------------------------------------------------------------------------
@@ -489,11 +492,29 @@ def count_missing(con) -> int:
         "(SELECT 1 FROM c_traits t WHERE t.instance_id=ci.id AND t.model=?)", (MODEL_TAG,)).fetchone()[0]
 
 
+def bump_gen(con) -> None:
+    """読んだ特徴が変わったしるし（Table.signature が見る）。"""
+    con.execute("INSERT OR REPLACE INTO meta(key,val) VALUES('traits_gen',?)", (json.dumps(time.time()),))
+
+
 def run(connect, progress=None, stop=None, log=None, device: str | None = None,
-        workers: int = 4, batch: int = 8) -> dict:
-    """読んでいない顔の特徴を読む。connect は chara.connect（書き込み用の接続を作る関数）。"""
+        workers: int = 4, batch: int = 8, retry: bool = False, initializer=None) -> dict:
+    """読んでいない顔の特徴を読む。connect は chara.connect（書き込み用の接続を作る関数）。
+    絵が見つからない・読めない顔には印（{"x": …}）を付けて、次からは数えない
+    （v3.0.0 は印を付けなかったので、読めない絵が 1 枚でもあると、この仕事が何度でも始まり直していた）。
+    retry=True なら、印を付けた顔ももう一度読む（外付けのドライブをつなぎ直したときなど）。"""
     log = log or (lambda *a: None)
     st = {"faces": 0, "images": 0, "missing": 0, "errors": 0, "stopped": False}
+    con0 = connect()
+    try:
+        if retry:
+            con0.execute("DELETE FROM c_traits WHERE data LIKE '{\"x\"%'")
+            con0.commit()
+        if not count_missing(con0):
+            st["total"] = 0
+            return st                  # 読む顔が無ければ、モデルも読み込まない
+    finally:
+        con0.close()
     if not V.tagger_ready():
         if progress:
             progress("特徴を読むモデルを取得", 0, 1)
@@ -562,7 +583,11 @@ def run(connect, progress=None, stop=None, log=None, device: str | None = None,
 
     done = 0
     t0 = time.time()
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+    def mark(item, why):
+        con.executemany("INSERT OR REPLACE INTO c_traits(instance_id, model, data, at) VALUES(?,?,?,?)",
+                        [(iid, MODEL_TAG, json.dumps({"x": why}), now()) for iid, _ in item["faces"]])
+
+    with ThreadPoolExecutor(max_workers=max(1, workers), initializer=initializer) as pool:
         for a in range(0, len(todo), 32):
             if stop is not None and stop.is_set():
                 st["stopped"] = True
@@ -570,8 +595,10 @@ def run(connect, progress=None, stop=None, log=None, device: str | None = None,
             for item, faces in pool.map(prep, todo[a:a + 32]):
                 if faces is None:
                     st["missing"] += 1
+                    mark(item, "missing")
                 elif faces == "error":
                     st["errors"] += 1
+                    mark(item, "error")
                 else:
                     st["images"] += 1
                     for f in faces:
@@ -580,10 +607,12 @@ def run(connect, progress=None, stop=None, log=None, device: str | None = None,
                             flush()
                 done += len(item["faces"])
             flush()
+            bump_gen(con)
             con.commit()
             if progress:
                 progress("特徴を読む", done, total)
     flush()
+    bump_gen(con)
     con.commit()
     con.close()
     el = time.time() - t0

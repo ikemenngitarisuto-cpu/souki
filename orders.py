@@ -28,7 +28,7 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 SAMPLE = 12          # 見本の列に出す顔の数
 
@@ -41,11 +41,14 @@ def _sig(order_key: str, refs: list) -> str:
 
 
 def _stale_key(con) -> tuple:
-    a = con.execute("SELECT COUNT(*), COALESCE(MAX(indexed_at),0), COALESCE(SUM(LENGTH(order_key)),0) "
-                    "FROM images").fetchone()
+    """台帳・参照画像・顔が変わったかの目安（軽い問い合わせだけ）。
+    images の order_key や indexed_at を集計してはいけない。ワークフローの大きな列より後ろにあるので、
+    SQLite が全部の絵のワークフローを読むことになる（v3.0.0 で、判定のたびに台帳を丸ごと読んでいた）。"""
+    gen = con.execute("SELECT val FROM meta WHERE key='ledger_gen'").fetchone()
+    a = con.execute("SELECT COALESCE(MAX(id),0) FROM images").fetchone()
     b = con.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(sha)),0) FROM refs").fetchone()
     c = con.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(minor),0) FROM c_instances").fetchone()
-    return tuple(a) + tuple(b) + tuple(c)
+    return (gen[0] if gen else None,) + tuple(a) + tuple(b) + tuple(c)
 
 
 def refresh(con, force: bool = False) -> int:
@@ -64,7 +67,11 @@ def refresh(con, force: bool = False) -> int:
     heads = dict(con.execute("SELECT image_id, COUNT(*) FROM c_instances WHERE COALESCE(minor,0)=0 "
                              "GROUP BY image_id").fetchall())
     rows = []
-    for im, ok in con.execute("SELECT id, order_key FROM images"):
+    try:      # order_key の索引だけを読む（絵の行そのものは読まない）
+        cur = con.execute("SELECT id, order_key FROM images INDEXED BY ix_images_order WHERE order_key IS NOT NULL")
+    except Exception:
+        cur = con.execute("SELECT id, order_key FROM images WHERE order_key IS NOT NULL")
+    for im, ok in cur:
         if not ok:
             continue
         rows.append((int(im), _sig(ok, refs.get(int(im), [])), int(heads.get(im, 0))))

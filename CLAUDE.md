@@ -34,7 +34,7 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
 
 ## いまの状態と次の作業
 
-- 今の版は v3.0.0（docs/仕様_v3.md の v3.0 と v3.1 をまとめて入れた。版の数字は 3.0.0）。
+- 今の版は v3.0.1（docs/仕様_v3.md の v3.0 と v3.1 をまとめて v3.0.0 に入れ、v3.0.1 で起動のたびに重くなる件を直した）。
 - 次の作業は **v3.2（夜鍋工房との連携・型帳）**。souki と yonabe-kobo の両方をつないだセッションで作る
   （v3.0 を作ったセッションからは yonabe-kobo が見えなかった）。先に今の yonabe-kobo を読み、仕様 3 章との食い違いを作者に確かめる。
   タグ読みのモデルは wd-swinv2-tagger-v3 にした。夜鍋工房の目利きと同じにできるなら、そのとき合わせる（vision.py の MODELS["tagger"]）。
@@ -190,6 +190,27 @@ ComfyUI が出力した PNG に入っているワークフロー（API 形式の
   `heads`（1／2／3 以上。その他の人を除く）。詳細の `faces`（左から。確認待ちは「たぶん」）と `order`。
 - 画面（chara.html）: 洗い直し（#/audit）、注文（#/orders、何人もいる絵の注文は ?multi=1）、何人もの絵（#/multi）、成績表（#/score）、
   抜き取り検査（#/sample/<番号>）、キャラの画面に ★・進み具合・次を片付ける・見本（見た）／まとめて のタブ・ふだんの特徴。
+
+### v3.0.1 で直した「重い」の原因（同じことをしないために）
+
+作者の PC（メモリ 64 GB、C: が NVMe）で、起動して 10 分〜1 時間、pythonw が 25 GB を使い切ってページファイルへ逃げ、
+C: が 100%・ほかのソフトもカクついた。
+- **見本の数の 2 乗の配列を作らない。** judge.color_info が確定ぜんぶ（洗い直し待ちの子）×確定ぜんぶ×16 の配列を作っていた。
+  見本は 400 枚（COLOR_CAP・exemplar_cap）に間引いてから比べる。新しい計算を足すときは、見本・確定の数が 1 万をこえる子で大きさを見積もる。
+  試験: test_v3.Heavy.test_memory_with_many_confirms（確定 6,000 枚で 600 MB 未満。v3.0.0 は 2.3 GB）。
+- **images の後ろのほうの列（node_types・model_files・indexed_at・order_key）を全部の行について読まない。**
+  prompt_json・workflow_json より後ろにあるので、SQLite は大きなワークフローを全部読むことになる（台帳を丸ごと読む）。
+  台帳が変わったかは meta の `ledger_gen`（souki.bump_ledger_gen。_flush・絵を消したとき・order_key を直したとき）、
+  order_key は索引（ix_images_order。`INDEXED BY`）から読む。c_features・c_traits も数えずに MAX(rowid)・meta `traits_gen` で見る。
+  試験: test_v3.Heavy.test_order_check_does_not_read_whole_ledger（/proc/self/io の読んだ量）。
+- **裏の仕事を自動でくり返さない。** 特徴を読めない顔には c_traits に `{"x": "missing"|"error"}` の印（Table.load は使わない。
+  retry=True で消して読み直す）。extras を自動で始めるのは 1 回の起動で 1 回（`_extras_wanted`。顔が増えたらもう 1 回）。
+  extras のあとの見回りは extras を始めない。見つからない絵だけが残る解析は、前に見たときから増えていなければ始めない（`_new_analysis_targets`）。
+  特徴の仕事は読む顔が無ければモデルを読み込まない。顔の特徴が変わる仕事（analyze・preview・variant）のあとだけ ENGINE.invalidate と候補の作り直し。
+- **窓を閉じたら、続きからできる仕事は止める**（`stop_for_exit`。RESUMABLE_JOBS）。近所の表は 4,096 行ごとに作り、
+  2 分おきと止めたときに作りかけ（knn.npz の `done`）を書き残す。
+- 裏の仕事のあいだは、Windows でプロセスの優先度を「通常以下」（`V.background_process`）、仕事の糸と画像を読む糸を
+  バックグラウンド（`V.background_thread`。CPU と読み書きの優先度が下がる）にする。
 
 ## テスト
 

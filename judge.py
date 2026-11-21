@@ -41,7 +41,7 @@ import numpy as np
 import chara as C          # 読み込みの途中でも使えるよう、関数の中でだけ C.… を引く
 import traits as T
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 MIN_POS = 20               # 手持ちで測るのに要る、その子の見本（見た確定）の数
 MIN_NEG = 30               # 同じく、その子ではない顔（ほかの子の見た確定と、その子の否）の数
@@ -125,7 +125,9 @@ def graph_signature(store, K: int) -> tuple:
 
 
 def load_graph(store, K: int) -> Graph | None:
-    """前に作った表を読み、いまの顔の並びに合わせる。増えた顔・近所が消えた顔は印を付けておく。"""
+    """前に作った表を読み、いまの顔の並びに合わせる。
+    g.done … 近い順が出来上がっている行（作りかけの表は、途中までの行だけ True）
+    g._fresh … 表を作ったあとに増えた顔（出来上がっている行の近所に入るか、足して確かめる）"""
     p = _graph_path()
     if not p.exists():
         return None
@@ -134,6 +136,7 @@ def load_graph(store, K: int) -> Graph | None:
         if int(z["K"]) != K or str(z["variant"]) != C.feature_variant():
             return None
         ids, nbid, nd = z["ids"].astype(np.int64), z["nbid"].astype(np.int64), z["nd"].astype(np.float32)
+        done_f = z["done"].astype(bool) if "done" in z.files else np.ones(len(ids), dtype=bool)
     except Exception:
         return None
     n = len(store.ids)
@@ -151,8 +154,8 @@ def load_graph(store, K: int) -> Graph | None:
     g = Graph(K)
     g.nb = np.full((n, K), -1, dtype=np.int64)
     g.nd = np.full((n, K), np.inf, dtype=np.float32)
+    g.done = np.zeros(n, dtype=bool)
     have = rows_old >= 0
-    lost = np.zeros(n, dtype=bool)
     if have.any():
         src = rows_old[have]
         old_nb = nbid[src]
@@ -161,9 +164,9 @@ def load_graph(store, K: int) -> Graph | None:
         dd = nd[src].copy()
         dd[mapped < 0] = np.inf
         g.nd[have] = dd
-        lost[have] = ((old_nb >= 0) & (mapped < 0)).any(axis=1)
-    g._new_rows = np.where(~have)[0]
-    g._lost_rows = np.where(lost)[0]
+        lost = ((old_nb >= 0) & (mapped < 0)).any(axis=1)     # 近所の顔が台帳から消えた行は作り直す
+        g.done[have] = done_f[src] & ~lost
+    g._fresh = np.where(~have)[0]
     return g
 
 
@@ -172,57 +175,96 @@ def save_graph(g: Graph, store) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     nbid = np.where(g.nb >= 0, store.ids[np.maximum(g.nb, 0)], -1).astype(np.int64)
     tmp = p.with_name("knn_tmp.npz")
+    done = getattr(g, "done", None)
+    if done is None:
+        done = np.ones(len(store.ids), dtype=bool)
     np.savez(tmp, ids=store.ids.astype(np.int64), nbid=nbid, nd=g.nd.astype(np.float32),
-             K=np.int64(g.K), variant=np.str_(C.feature_variant()))
+             done=done.astype(bool), K=np.int64(g.K), variant=np.str_(C.feature_variant()))
     tmp.replace(p)
 
 
+def graph_complete() -> bool:
+    """近所の表が出来上がっているか（ファイルだけを見る。顔が増えた分は解析のあとに足す）。"""
+    p = _graph_path()
+    if not p.exists():
+        return False
+    try:
+        z = np.load(p, allow_pickle=False)
+        return bool(z["done"].all()) if "done" in z.files else True
+    except Exception:
+        return False
+
+
+GRAPH_CHUNK = 4096           # 一度に作る行（作りかけを残すときの区切り）
+GRAPH_SAVE_S = 120           # 作りかけを書き残す間隔（秒）
+
+
 def ensure_graph(con, eng, progress=None, stop=None, build: bool = True) -> Graph | None:
-    """近所の表を用意する。前に作った表があれば、増えた顔の分だけ足す。"""
+    """近所の表を用意する。前に作った表があれば、増えた顔の分だけ足す。
+    作るのに時間がかかるので、2 分おきと止めたときに作りかけを書き残し、次は続きから作る
+    （v3.0.0 は止めると最初からやり直しだったので、窓を閉じるたびに毎回作り直していた）。"""
     K = int(_set("crowd_k", 30))
     eng.ensure(con)
     store, metric = eng.store, eng.metric
     sig = graph_signature(store, K)
+    eng._graph_work = 0
     g = getattr(eng, "graph", None)
     if g is not None and g.sig == sig:
         return g
     if not len(store.ids):
         return None
-    g = load_graph(store, K)
+    if not build and getattr(eng, "_graph_miss", None) == sig:
+        return None                      # 前に見たとき使えなかった（顔が増えたまま）。読み直さない
     n = len(store.ids)
-    if g is not None:
-        todo = np.union1d(g._new_rows, g._lost_rows)
-        if not len(todo):
-            g.sig = sig
-            eng.graph = g
-            return g
-        if not build:
-            return None
-        if len(todo) > 0.3 * n:
-            g = None
-    if g is None:
-        if not build:
-            return None
+    g = load_graph(store, K)
+    if g is not None and g.done.all() and not len(g._fresh):
+        g.sig = sig
+        eng.graph = g
+        return g
+    if not build:
+        eng._graph_miss = sig
+        return None
+    if g is None or len(g._fresh) > 0.3 * n:
         g = Graph(K)
-        bd, bi = _knn_rows(metric, store, np.arange(n), K, progress=progress, stage="近所の表", stop=stop)
-        g.nd, g.nb = bd, bi
-    else:
-        new = g._new_rows
-        lost = np.setdiff1d(g._lost_rows, new)
-        rows = np.union1d(new, lost)
-        bd, bi = _knn_rows(metric, store, rows, K, progress=progress, stage="近所の表（増えた顔）",
-                           stop=stop)
-        g.nd[rows], g.nb[rows] = bd, bi
-        # いまの顔の近所に、増えた顔が入るか
-        if len(new):
-            FN = store.feats(new)
-            old = np.setdiff1d(np.arange(n), rows)
-            for a in range(0, len(old), 4096):
-                rr = old[a:a + 4096]
-                D = C.mdiff(metric, store.feats(rr), FN).astype(np.float32)
-                bd2, bi2 = _merge_topk(g.nd[rr], g.nb[rr], D, new, K)
-                g.nd[rr], g.nb[rr] = bd2, bi2
-        g.nb[~np.isfinite(g.nd)] = -1
+        g.nb = np.full((n, K), -1, dtype=np.int64)
+        g.nd = np.full((n, K), np.inf, dtype=np.float32)
+        g.done = np.zeros(n, dtype=bool)
+        g._fresh = np.zeros(0, dtype=np.int64)
+    # 1. 出来上がっている行の近所に、増えた顔が入るか（増えた顔の行そのものは 2. で作る）
+    fresh = g._fresh
+    if len(fresh):
+        g.done[fresh] = False
+        FN = store.feats(fresh)
+        old = np.where(g.done)[0]
+        for a in range(0, len(old), 4096):
+            if stop is not None and stop.is_set():
+                raise InterruptedError        # ここで止めたときは書き残さない（次に同じことをやり直す）
+            rr = old[a:a + 4096]
+            D = C.mdiff(metric, store.feats(rr), FN).astype(np.float32)
+            bd2, bi2 = _merge_topk(g.nd[rr], g.nb[rr], D, fresh, K)
+            g.nd[rr], g.nb[rr] = bd2, bi2
+        g._fresh = np.zeros(0, dtype=np.int64)
+        save_graph(g, store)
+    # 2. まだの行を、区切りごとに作る（作りかけは書き残す）
+    todo = np.where(~g.done)[0]
+    total = len(todo)
+    last = time.time()
+    try:
+        for a in range(0, total, GRAPH_CHUNK):
+            rows = todo[a:a + GRAPH_CHUNK]
+            bd, bi = _knn_rows(metric, store, rows, K, stop=stop)
+            g.nd[rows], g.nb[rows] = bd, bi
+            g.done[rows] = True
+            eng._graph_work += len(rows)
+            if progress:
+                progress("近所の表", min(a + GRAPH_CHUNK, total), total)
+            if time.time() - last > GRAPH_SAVE_S:
+                save_graph(g, store)
+                last = time.time()
+    except InterruptedError:
+        save_graph(g, store)
+        raise
+    g.nb[~np.isfinite(g.nd)] = -1
     g.sig = sig
     save_graph(g, store)
     eng.graph = g
@@ -464,16 +506,25 @@ def crowd_check(x: Ctx, L: Labels, ex: np.ndarray, rows: np.ndarray, cand: np.nd
     return ok, why, nex, first
 
 
+COLOR_CAP = 400            # 色の見本も、1 人あたりこの数までにする（v2 と同じ。全部だと見本の数の 2 乗の大きさになる）
+
+
 def color_info(x: Ctx, ex_rows_by_char: dict) -> tuple[dict, dict]:
-    """見本の顔どうしの色の近さ（ふだんの範囲）。"""
+    """見本の顔どうしの色の近さ（ふだんの範囲）。
+    見本が多い子は 400 枚に間引いてから測る（v3.0.0 は間引かずに全部の組を一度に作っていたため、
+    確定が 1 万枚をこえる子で何十 GB ものメモリを使っていた）。"""
     store = x.store
     col_ex, col_tau = {}, {}
     for ci, ps in ex_rows_by_char.items():
-        ps = [int(p) for p in ps if store.has_col[p]]
+        ps = np.asarray([int(p) for p in ps if store.has_col[p]], dtype=np.int64)
         if len(ps) < 10:
             continue
-        X = store.Xcol[ps]
-        D = np.sqrt(np.maximum(((X[:, None, :] - X[None, :, :]) ** 2).sum(-1), 0))
+        if len(ps) > COLOR_CAP:
+            rng = np.random.default_rng(int(x.cids[ci]) if ci < len(x.cids) else ci)
+            ps = np.sort(rng.choice(ps, COLOR_CAP, replace=False))
+        X = store.Xcol[ps].astype(np.float32)
+        sq = (X * X).sum(1)
+        D = np.sqrt(np.maximum(sq[:, None] + sq[None, :] - 2.0 * (X @ X.T), 0))
         np.fill_diagonal(D, np.inf)
         col_ex[ci] = X
         col_tau[ci] = float(np.percentile(C._robust(D, 3), 95))

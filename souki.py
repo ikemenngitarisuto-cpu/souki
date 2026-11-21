@@ -48,7 +48,7 @@ except ImportError:
     sys.stderr.write("Pillow が必要です:  pip install Pillow\n")
     raise
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 APP_NAME = "想起"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
@@ -1241,6 +1241,7 @@ def run_index(dirs: list[str], full: bool = False, workers: int = 6,
                 except OSError:
                     pass
         stats["removed"] = len(gone_list)
+        bump_ledger_gen(cur)
         con.commit()
 
     con.commit()
@@ -1296,8 +1297,16 @@ def _flush(con, cur, batch: list[dict], known: dict) -> list[int]:
                 tp.write_bytes(tb)
             except Exception:
                 pass
+    if batch:
+        bump_ledger_gen(cur)
     con.commit()
     return fresh
+
+
+def bump_ledger_gen(cur) -> None:
+    """台帳（images）が変わったしるし。キャラ帳の注文はこれを見て作り直す。
+    （images の後ろのほうの列を毎回集計すると、ワークフローの大きな列を全部読むことになり、とても重い）"""
+    cur.execute("INSERT OR REPLACE INTO meta(key,val) VALUES('ledger_gen',?)", (json.dumps(time.time()),))
 
 
 # --------------------------------------------------------------------------
@@ -1591,6 +1600,7 @@ def reparse_ledger(progress=None, force: bool = False) -> dict:
                 if info["order_key"] != r["order_key"]:
                     # v3.0 から: 注文の鍵（キャラ帳の「注文で仕分ける」）
                     cur.execute("UPDATE images SET order_key=? WHERE id=?", (info["order_key"], r["id"]))
+                    bump_ledger_gen(cur)
                 if any(is_power_lora(c) for c in info["node_types"]):
                     # v2.5.0 から Power Lora Loader の LoRA も台帳に載せる
                     cur.execute("DELETE FROM loras WHERE image_id=?", (r["id"],))
@@ -5800,10 +5810,8 @@ def busy_jobs() -> list:
         out.append("台帳の読み直し（ワークフロー）")
     if chara_ok():
         try:
-            if CHARA.JOB_ANALYSIS.snapshot().get("running"):
-                out.append("キャラの解析")
-            if CHARA.JOB_ENGINE.snapshot().get("running"):
-                out.append("キャラの判定")
+            # 解析・近所の表・特徴は止めても続きからできるので、止めてから終わる（何時間も裏で回さない）
+            out += CHARA.stop_for_exit()
         except Exception:
             pass
     return out

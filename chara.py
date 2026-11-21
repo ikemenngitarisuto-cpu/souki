@@ -88,7 +88,7 @@ def _fresh_vision_bytecode() -> None:
 _fresh_vision_bytecode()
 import vision as V  # noqa: E402
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 if V.VERSION != VERSION:
     raise ImportError(
         f"vision.py の版（{V.VERSION}）が chara.py（{VERSION}）と違います。"
@@ -725,10 +725,11 @@ class Store:
 
     @staticmethod
     def signature(con, model: str) -> tuple:
-        r = con.execute("SELECT COUNT(*), COALESCE(MAX(instance_id),0) FROM c_features "
-                        "WHERE model=?", (model,)).fetchone()
-        n = con.execute("SELECT COUNT(*) FROM c_instances").fetchone()[0]
-        return (int(r[0]), int(r[1]), int(n), feature_variant())
+        """特徴が変わったかの目安。c_features を数えると表を丸ごと読む（顔 15 万で数百 MB）ので、
+        最後の行の番号（足すと増え、置き換えても増える）と、顔の数・最後の顔の番号で見る。"""
+        r = con.execute("SELECT COALESCE(MAX(rowid),0) FROM c_features").fetchone()
+        n = con.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM c_instances").fetchone()
+        return (int(r[0]), int(n[0]), int(n[1]), feature_variant())
 
     @classmethod
     def load(cls, con, metric: V.Metric, model: str) -> "Store":
@@ -3060,6 +3061,7 @@ def status(con) -> dict:
 def _graph_state() -> dict:
     p = DATA_DIR / "knn.npz"
     return {"file": p.exists(), "size_mb": round(p.stat().st_size / 1e6, 1) if p.exists() else 0,
+            "complete": J.graph_complete() if p.exists() else False,
             "loaded": ENGINE.graph is not None}
 
 
@@ -3101,6 +3103,7 @@ def purge_images(con, image_ids) -> int:
             con.execute(f"DELETE FROM c_reject WHERE instance_id IN ({q})", ich)
             con.execute(f"DELETE FROM c_dismissed WHERE instance_id IN ({q})", ich)
             con.execute(f"DELETE FROM c_proposal_members WHERE instance_id IN ({q})", ich)
+            con.execute(f"DELETE FROM c_traits WHERE instance_id IN ({q})", ich)
             for i in ich:
                 try:
                     head_path(i).unlink(missing_ok=True)
@@ -3109,6 +3112,8 @@ def purge_images(con, image_ids) -> int:
         con.execute(f"DELETE FROM c_instances WHERE image_id IN ({_qm(len(ch))})", ch)
         con.execute(f"DELETE FROM c_analysis WHERE image_id IN ({_qm(len(ch))})", ch)
         n += len(iids)
+    if n:
+        TR.bump_gen(con)
     return n
 
 
@@ -3234,7 +3239,7 @@ def run_analysis(image_ids=None, variants_solo=None, progress=None, stop=None,
     wall0 = time.time()
     done = 0
     last_commit = [0]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers, initializer=V.background_thread) as pool:
         it = iter(targets)
         pend = deque()
         for _ in range(workers * 2):
@@ -3841,6 +3846,8 @@ class Job:
                            "error": None, "stage_name": None})
 
         def run():
+            V.background_thread()          # Windows: この仕事の CPU と読み書きを後回しにする
+            V.background_process(True)
             try:
                 res = fn(*args, **kw)
                 with self.lock:
@@ -3851,6 +3858,7 @@ class Job:
                     self.s["last"] = {"kind": kind, "error": self.s["error"],
                                       "trace": traceback.format_exc()[-2000:], "at": time.time()}
             finally:
+                V.background_process(False)
                 with self.lock:
                     self.s["running"] = False
                     self.s["finished"] = time.time()
@@ -3941,33 +3949,66 @@ def request_engine(proposals: bool = False, delay: float = 1.2) -> None:
         _ENGINE_WANT["timer"].start()
 
 
+FEATURE_JOBS = ("analyze", "preview", "variant")        # 顔の特徴が変わる仕事
+RESUMABLE_JOBS = ("analyze", "preview", "variant", "extras", "traits", "graph", "diag")   # 窓を閉じたら止めてよい仕事
+
+
 def _analysis_then_engine(kind: str, fn, *args, **kw):
     res = fn(*args, **kw)
-    ENGINE.invalidate()
-    if kind == "analyze" and not (res or {}).get("stopped"):
+    r0 = res if isinstance(res, dict) else {}
+    # 判定し直すのは、何かが変わったときだけ（v3.0.0 は毎回、顔の特徴を読み直して候補まで作り直していた）
+    changed = kind not in FEATURE_JOBS or bool(r0.get("images") or r0.get("computed") or r0.get("instances")
+                                                or r0.get("errors") or kind == "preview")
+    if kind in FEATURE_JOBS and changed:
+        ENGINE.invalidate()
+    if kind == "analyze" and not r0.get("stopped"):
         con = connect()
         full = not _analysis_targets(con)
         if full:
             meta_set(con, "chara_full_done", True)
             con.commit()
         con.close()
-        if full and settings().get("auto_traits", True):
+        if full and settings().get("auto_traits", True) and _extras_wanted():
             # v3.0: 続けて、近所の表と絵から読む特徴（足りない分だけ）
             try:
                 res = dict(res or {})
                 res["extras"] = run_extras(progress=kw.get("progress"), stop=kw.get("stop"))
             except Exception as e:
                 res["extras"] = {"error": f"{type(e).__name__}: {e}"}
-    request_engine(proposals=True, delay=0.2)
-    if kind in ("extras", "traits", "graph"):
-        # 回している間に台帳へ新しい絵が来ていれば、続けて解析する
-        t = threading.Timer(2.0, maybe_auto_analyze)
+    if kind in FEATURE_JOBS:
+        if changed:
+            request_engine(proposals=True, delay=0.2)
+    else:
+        # 近所の表・特徴は判定にだけ効く（候補は作り直さない）
+        ex = r0.get("traits") or {}
+        if (r0.get("graph") or {}).get("rows") or ex.get("faces"):
+            request_engine(proposals=False, delay=0.2)
+        # 回している間に台帳へ新しい絵が来ていれば、続けて解析する（近所の表と特徴は、ここからは始めない）
+        t = threading.Timer(2.0, maybe_auto_analyze, kwargs={"extras": False})
         t.daemon = True
         t.start()
     return res
 
 
-def run_extras(progress=None, stop=None, log=None, traits: bool = True, graph: bool = True) -> dict:
+_EXTRAS_TRIED = {"faces": None}
+
+
+def _extras_wanted() -> bool:
+    """近所の表と特徴の仕事を、自動で始めてよいか。1 回の起動で 1 回だけ
+    （顔が増えたときは、もう 1 回）。うまくいかなかったときに何度も始め直さないため。"""
+    con = connect(readonly=True)
+    try:
+        n = con.execute("SELECT COALESCE(MAX(id),0) FROM c_instances").fetchone()[0]
+    finally:
+        con.close()
+    if _EXTRAS_TRIED["faces"] is not None and n <= _EXTRAS_TRIED["faces"]:
+        return False
+    _EXTRAS_TRIED["faces"] = n
+    return True
+
+
+def run_extras(progress=None, stop=None, log=None, traits: bool = True, graph: bool = True,
+               retry: bool = False) -> dict:
     """v3.0 の解析の追加分（裏で回り、止めても続きから）。
       1. 近所の表（全部の顔の近い順 30 枚。名前に依らないので、顔が増えた分だけ足す）
       2. 絵から読む特徴（タグ読み。モデルが無ければ取りに行く）
@@ -3979,14 +4020,17 @@ def run_extras(progress=None, stop=None, log=None, traits: bool = True, graph: b
             t0 = time.time()
             try:
                 g = J.ensure_graph(con, ENGINE, progress=progress, stop=stop)
-                out["graph"] = {"ok": g is not None, "s": round(time.time() - t0, 1)}
+                out["graph"] = {"ok": g is not None, "s": round(time.time() - t0, 1),
+                                "rows": int(getattr(ENGINE, "_graph_work", 0) or 0)}
             except InterruptedError:
                 out["graph"] = {"stopped": True}
                 out["stopped"] = True
                 return out
         if traits and not (stop is not None and stop.is_set()):
-            out["traits"] = TR.run(connect, progress=progress, stop=stop, log=log)
-            ENGINE._traits = None
+            out["traits"] = TR.run(connect, progress=progress, stop=stop, log=log, retry=retry,
+                                   initializer=V.background_thread)
+            if (out["traits"] or {}).get("stopped"):
+                out["stopped"] = True
         if not (stop is not None and stop.is_set()):
             try:
                 out["refs"] = analyze_refs(progress=progress, stop=stop)
@@ -4123,7 +4167,8 @@ def start_job(kind: str, **kw) -> dict:
     elif kind in ("extras", "traits", "graph"):
         ok = JOB_ANALYSIS.start(kind, _analysis_then_engine, kind, run_extras,
                                 progress=JOB_ANALYSIS.progress, stop=JOB_ANALYSIS.cancel,
-                                traits=kind != "graph", graph=kind != "traits")
+                                traits=kind != "graph", graph=kind != "traits",
+                                retry=bool(kw.get("retry")))
     elif kind == "diag":
         ok = JOB_ANALYSIS.start("diag", run_diagnosis, progress=JOB_ANALYSIS.progress)
     else:
@@ -4131,24 +4176,61 @@ def start_job(kind: str, **kw) -> dict:
     return {"ok": ok, "error": None if ok else "ほかの処理が動いています"}
 
 
-def maybe_auto_analyze() -> bool:
+def stop_for_exit() -> list:
+    """窓が閉じられたとき: 止めても続きからできる仕事（解析・近所の表・特徴・診断）は止める。
+    まだ待つ仕事の名前を返す（判定・準備など、すぐ終わるもの）。"""
+    out = []
+    a = JOB_ANALYSIS.snapshot()
+    if a.get("running"):
+        if a.get("kind") in RESUMABLE_JOBS:
+            JOB_ANALYSIS.cancel.set()
+            if a.get("kind") != "diag":           # 診断は途中で終わってかまわない（何も書いていない）
+                out.append("キャラの解析（区切りのよいところで止めます）")
+        else:
+            out.append("キャラの準備")
+    if JOB_ENGINE.snapshot().get("running"):
+        out.append("キャラの判定")
+    return out
+
+
+def maybe_auto_analyze(extras: bool = True) -> bool:
     """台帳を更新したあと、新しい絵があれば自動で解析する（全件解析を一度済ませてから）。
-    v3.0: 新しい絵が無くても、近所の表・絵から読む特徴が足りなければ、その分だけ裏で回す。"""
+    v3.0: 新しい絵が無くても、近所の表・絵から読む特徴が足りなければ、その分だけ裏で回す
+    （1 回の起動で 1 回だけ。止めた・うまくいかなかったときは、解析の画面の「足りない分を回す」で）。"""
     if not ENGINE.ready() or not settings().get("auto_analyze", True):
         return False
     con = connect()
     try:
         if not meta_get(con, "chara_full_done"):
             return False
-        if not _analysis_targets(con):
-            need_extra = settings().get("auto_traits", True) and (
-                TR.count_missing(con) > 0 or not (DATA_DIR / "knn.npz").exists())
-            if need_extra and con.execute("SELECT COUNT(*) FROM c_instances").fetchone()[0]:
+        if not _new_analysis_targets(con):
+            if not extras or not settings().get("auto_traits", True):
+                return False
+            need_extra = TR.count_missing(con) > 0 or not J.graph_complete()
+            if need_extra and con.execute("SELECT COUNT(*) FROM c_instances").fetchone()[0] and _extras_wanted():
                 return start_job("extras").get("ok", False)
             return False
     finally:
         con.close()
     return start_job("analyze").get("ok", False)
+
+
+_MISSING_SEEN = {"ids": None}
+
+
+def _new_analysis_targets(con) -> bool:
+    """解析することがあるか。見つからない絵（外付けのドライブを外したときなど）だけなら、
+    前に確かめたときから増えていなければ「ない」とする（毎回の起動で解析と判定し直しを回さないため）。"""
+    rows = _analysis_targets(con)
+    if not rows:
+        return False
+    missing = {r["id"] for r in rows if not Path(r["path"]).exists()}
+    if len(missing) < len(rows):
+        return True
+    if _MISSING_SEEN["ids"] is not None and missing <= _MISSING_SEEN["ids"]:
+        return False
+    _MISSING_SEEN["ids"] = missing
+    return True
 
 
 # --------------------------------------------------------------------------

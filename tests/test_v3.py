@@ -412,6 +412,167 @@ class Measure(Base):
         self.assertIn("A 見本を見た確定だけにすると止まる", rb["stopped_by"])
 
 
+class Heavy(Base):
+    """v3.0.0 で作者の PC が重くなった件（メモリを使い切る・台帳を何度も丸ごと読む・仕事が何度も始まり直す）の歯止め。"""
+
+    def test_memory_with_many_confirms(self):
+        """確定が何千枚もある子（洗い直し待ち）でも、判定のメモリは見本の数の 2 乗にならない。
+        v3.0.0 は色の比べで（確定の数）×（確定の数）×16 の配列を作っていた（1 万 4 千枚で約 12 GB）。"""
+        import subprocess
+        code = (
+            "import sys, resource, tempfile; from pathlib import Path\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            "import synth\n"
+            "w = synth.World(Path(tempfile.mkdtemp()), color=True)\n"
+            "w.center('A'); w.center('B')\n"
+            "A = w.char('A', audit='pending'); B = w.char('B', audit='done')\n"
+            "w.confirm([w.face('A') for _ in range(6000)], A, 'bulk')\n"
+            "w.confirm([w.face('B') for _ in range(100)], B)\n"
+            "[w.face('A') for _ in range(200)]\n"
+            "w.settings(judge='v3'); w.commit(); w.eng.ensure(w.con)\n"
+            "b = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+            "w.classify()\n"
+            "a = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+            "print((a - b) // 1024)\n")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        grew_mb = int(r.stdout.strip().splitlines()[-1])
+        self.assertLess(grew_mb, 600, f"判定で {grew_mb} MB 増えた")
+
+    def test_order_check_does_not_read_whole_ledger(self):
+        """注文が変わったかの確かめで、絵のワークフロー（大きな列）を読まない。"""
+        rc = Path("/proc/self/io")
+        if not rc.exists():
+            self.skipTest("/proc/self/io がありません")
+        w = self.w = synth.World(self.tmp)
+        w.center("A")
+        for k in range(400):
+            w.face("A", order_key=f"o{k // 4}")
+        big = "x" * 60000
+        w.con.execute("UPDATE images SET prompt_json=?, workflow_json=?", (big, big))
+        w.commit()
+        C.OR.refresh(w.con, force=True)
+
+        def rchar():
+            for ln in rc.read_text().splitlines():
+                if ln.startswith("rchar"):
+                    return int(ln.split()[1])
+        con = C.connect()
+        con.execute("PRAGMA cache_size=0")
+        a = rchar()
+        for _ in range(3):
+            C.OR.refresh(con)             # 変わっていない
+            C.Store.signature(con, V_MODEL)
+            C.TR.Table.signature(con)
+        got = (rchar() - a) / 1e6
+        con.close()
+        self.assertLess(got, 3.0, f"{got:.1f} MB 読んだ（台帳は約 {400 * 120000 / 1e6:.0f} MB）")
+
+    def test_signatures_still_notice_changes(self):
+        w = self.w = synth.World(self.tmp)
+        w.center("A")
+        ids = [w.face("A") for _ in range(5)]
+        w.commit()
+        s0 = C.Store.signature(w.con, V_MODEL)
+        w.face("A")
+        w.commit()
+        s1 = C.Store.signature(w.con, V_MODEL)
+        self.assertNotEqual(s0, s1)
+        C.purge_images(w.con, [w.con.execute("SELECT image_id FROM c_instances WHERE id=?", (ids[0],)).fetchone()[0]])
+        w.commit()
+        self.assertNotEqual(s1, C.Store.signature(w.con, V_MODEL))
+        k0 = list(C.meta_get(w.con, "orders_key") or [])
+        C.OR.refresh(w.con)
+        w.con.execute("UPDATE images SET order_key='zz' WHERE id=(SELECT MAX(id) FROM images)")
+        synth.S.bump_ledger_gen(w.con.cursor())
+        w.commit()
+        self.assertGreater(C.OR.refresh(w.con), 0, "台帳が変わったら注文を作り直す")
+        self.assertNotEqual(k0, C.meta_get(w.con, "orders_key"))
+
+    def test_traits_job_marks_unreadable_and_stops(self):
+        """絵が見つからない顔には印を付け、次はモデルも読み込まずに終わる（何度も始まり直さない）。"""
+        w = self.w = synth.World(self.tmp)
+        w.center("A")
+        for _ in range(5):
+            w.face("A")                  # 絵のファイルは無い（/x/…）
+        w.commit()
+        made = []
+
+        class FakeReader:
+            def __init__(self, device="cpu"):
+                made.append(device)
+                self.names, self.cats = ["blue_eyes"], [0]
+
+            def predict(self, b):
+                return np.zeros((len(b), 1), np.float32)
+        V = synth.V
+        old = (V.tagger_ready, V.TagReader, V.load_env, V.tagger_device)
+        V.tagger_ready, V.TagReader = (lambda: True), FakeReader
+        V.load_env, V.tagger_device = (lambda: {"tagger": {"device": "cpu"}}), (lambda: "cpu")
+        try:
+            st = C.TR.run(C.connect)
+            self.assertEqual(st["missing"], 5)
+            self.assertEqual(C.TR.count_missing(w.con), 0)
+            st2 = C.TR.run(C.connect)
+            self.assertEqual(st2.get("total"), 0)
+            self.assertEqual(len(made), 1, "2 回目はモデルを読み込まない")
+            st3 = C.TR.run(C.connect, retry=True)       # 「足りない分を回す」はもう一度読む
+            self.assertEqual(st3["missing"], 5)
+            t = C.TR.Table.load(w.con, (w.eng.ensure(w.con), w.eng.store)[1])
+            self.assertFalse(t.has.any(), "印だけの顔は、読んだ特徴として使わない")
+        finally:
+            V.tagger_ready, V.TagReader, V.load_env, V.tagger_device = old
+
+    def test_extras_start_once_per_session(self):
+        w = self.w = synth.World(self.tmp)
+        w.center("A")
+        w.face("A")
+        w.commit()
+        C._EXTRAS_TRIED["faces"] = None
+        self.assertTrue(C._extras_wanted())
+        self.assertFalse(C._extras_wanted(), "同じ起動の中で 2 回目は始めない")
+        w.face("A")
+        w.commit()
+        self.assertTrue(C._extras_wanted(), "顔が増えたら、もう 1 回")
+
+    def test_graph_build_resumes_after_stop(self):
+        """近所の表は、止めても作りかけが残り、次は続きから作る（出来上がりは一度に作ったものと同じ）。"""
+        import threading
+        w = self.w = synth.World(self.tmp)
+        w.center("A")
+        w.center("B")
+        for k in range(300):
+            w.face("A" if k % 2 else "B")
+        w.commit()
+        old = J.GRAPH_CHUNK
+        J.GRAPH_CHUNK = 64
+        try:
+            stop = threading.Event()
+            calls = []
+
+            def prog(stage, done, total):
+                calls.append(done)
+                if len(calls) == 2:
+                    stop.set()
+            with self.assertRaises(InterruptedError):
+                J.ensure_graph(w.con, w.eng, progress=prog, stop=stop)
+            self.assertFalse(J.graph_complete())
+            w.eng.graph = None
+            g = J.ensure_graph(w.con, w.eng)
+            self.assertEqual(w.eng._graph_work, 300 - 128, "続きの行だけ作る")
+            self.assertTrue(J.graph_complete())
+            nb = g.nb.copy()
+            (C.DATA_DIR / "knn.npz").unlink()
+            w.eng.graph = None
+            g2 = J.ensure_graph(w.con, w.eng)
+            self.assertGreater((nb == g2.nb).all(axis=1).mean(), 0.99)
+        finally:
+            J.GRAPH_CHUNK = old
+
+
+V_MODEL = synth.V.MODELS["ccip"]["dir"]
+
+
 class Speed(Base):
     """10 万枚・顔 15 万で、判定し直しが前の版と同じくらいの時間で終わること（SOUKI_BIG=1 のときだけ）。"""
 

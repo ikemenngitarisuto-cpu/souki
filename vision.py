@@ -40,7 +40,7 @@ from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_DIR = APP_DIR / "models"
@@ -373,6 +373,46 @@ def device_candidates() -> list[dict]:
         out.append({"device": "cuda:0", "name": "CUDA GPU 0", "vram_mb": 0})
     out.append({"device": "cpu", "name": "CPU", "vram_mb": 0})
     return out
+
+
+# --------------------------------------------------------------------------
+# 裏の仕事の優先度（Windows）。解析・判定のあいだ、ほかのソフトを先にする
+# --------------------------------------------------------------------------
+
+_BG = {"n": 0, "lock": threading.Lock()}
+
+
+def background_thread() -> None:
+    """呼んだ糸（スレッド）を「裏の仕事」にする。Windows では CPU とディスクの読み書きの優先度が下がる
+    （THREAD_MODE_BACKGROUND_BEGIN）。ほかの OS では何もしない。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentThread.restype = ctypes.c_void_p
+        k.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        k.SetThreadPriority(k.GetCurrentThread(), 0x00010000)
+    except Exception:
+        pass
+
+
+def background_process(on: bool) -> None:
+    """裏の仕事が動いているあいだ、想起のプロセス全体を「通常以下」の優先度にする
+    （計算に使う numpy や ONNX Runtime の糸もまとめて下がる）。終わったら「通常」に戻す。"""
+    with _BG["lock"]:
+        _BG["n"] = max(0, _BG["n"] + (1 if on else -1))
+        want = _BG["n"] > 0
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000 if want else 0x00000020)
+    except Exception:
+        pass
 
 
 def make_session(path: Path | str, device: str = "cpu", threads: int | None = None):

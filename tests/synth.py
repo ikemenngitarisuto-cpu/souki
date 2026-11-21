@@ -36,9 +36,11 @@ def unit(v):
 
 
 class World:
-    def __init__(self, tmp: Path, seed: int = 0):
+    def __init__(self, tmp: Path, seed: int = 0, color: bool = False):
         self.tmp = tmp
         self.rng = np.random.default_rng(seed)
+        self.color = color             # 頭のまわりの色（color-v1）も入れる
+        self.colors = {}
         data = tmp / "data"
         data.mkdir(parents=True, exist_ok=True)
         # chara.py・souki.py の置き場所を一時フォルダへ
@@ -100,6 +102,11 @@ class World:
         iid = cur.lastrowid
         cur.execute("INSERT INTO c_features(instance_id, model, variant, vec) VALUES(?,?,?,?)",
                     (iid, V.MODELS["ccip"]["dir"], "crop", C.vec_to_blob(v)))
+        if self.color:
+            base = self.colors.setdefault(who, self.rng.dirichlet(np.ones(V.COLOR_DIM)))
+            h = np.abs(base + self.rng.normal(size=V.COLOR_DIM) * 0.01)
+            cur.execute("INSERT INTO c_features(instance_id, model, variant, vec) VALUES(?,?,?,?)",
+                        (iid, V.COLOR_MODEL, "color", C.vec_to_blob(np.sqrt(h / h.sum()))))
         if traits is not None:
             cur.execute("INSERT INTO c_traits(instance_id, model, data, at) VALUES(?,?,?,?)",
                         (iid, C.TR.MODEL_TAG, json.dumps(traits), time.time()))
