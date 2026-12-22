@@ -23,6 +23,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import synth  # noqa: E402
+import multi as M  # noqa: E402
 
 C = synth.C
 J = C.J
@@ -358,6 +359,46 @@ class Multi(Base):
             self.assertEqual(got[r][:2], (B, "confirmed"))
 
 
+class ManyHeads(unittest.TestCase):
+    """何人もいる絵の組み合わせの解き方（multi._best_assignments）の試験。"""
+
+    def test_fast_solver_gives_the_same_totals(self):
+        """総当たりと速い解き方で、答えの数と合計が一致する（同点や np.inf を含む 1,000 個の表）。"""
+        old = M.BRUTE_MAX
+        self.addCleanup(setattr, M, "BRUTE_MAX", old)
+        rng = np.random.default_rng(0)
+        for k in range(1000):
+            nf = int(rng.integers(1, 7))
+            nc = int(rng.integers(2, 8))
+            cost = rng.random((nf, nc))
+            if k % 3 == 0:
+                cost = np.round(cost, 1)
+            sub = cost[:, :-1]
+            sub[rng.random(sub.shape) < 0.25] = np.inf
+            for allow_dupe in (False, True):
+                M.BRUTE_MAX = 10 ** 9
+                brute = M._best_assignments(cost, allow_dupe)
+                M.BRUTE_MAX = 0
+                fast = M._best_assignments(cost, allow_dupe)
+                self.assertEqual(len(fast), len(brute), (k, allow_dupe, nf, nc))
+                for (tb, _), (tf, _) in zip(brute, fast):
+                    self.assertAlmostEqual(tf, tb, delta=1e-9, msg=(k, allow_dupe, nf, nc))
+
+    def test_forty_heads_finish(self):
+        """頭が 40 個あっても、10 秒以内に重複なしの割り当てが返る。"""
+        rng = np.random.default_rng(1)
+        cost = rng.random((40, 30))
+        cost[:, -1] = 0.25
+        t0 = time.monotonic()
+        best = M._best_assignments(cost, allow_dupe=False)
+        self.assertLess(time.monotonic() - t0, 10.0)
+        self.assertGreaterEqual(len(best), 1)
+        combo = best[0][1]
+        self.assertEqual(len(combo), 40)
+        used = [j for j in combo if j != 29]
+        self.assertEqual(len(used), len(set(used)))
+
+
 class Measure(Base):
     def test_scorecard_and_unmeasurable(self):
         d = synth.lookalike_world(self.tmp, n_unl=100)
@@ -420,9 +461,34 @@ class Heavy(Base):
         v3.0.0 は色の比べで（確定の数）×（確定の数）×16 の配列を作っていた（1 万 4 千枚で約 12 GB）。"""
         import subprocess
         code = (
-            "import sys, resource, tempfile; from pathlib import Path\n"
+            "import sys, tempfile; from pathlib import Path\n"
             f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
             "import synth\n"
+            "def peak():\n"
+            "    if sys.platform == 'win32':\n"
+            "        import ctypes\n"
+            "        from ctypes import wintypes\n"
+            "        class PMC(ctypes.Structure):\n"
+            "            _fields_ = [\n"
+            "                ('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD),\n"
+            "                ('PeakWorkingSetSize', ctypes.c_size_t), ('WorkingSetSize', ctypes.c_size_t),\n"
+            "                ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),\n"
+            "                ('QuotaPagedPoolUsage', ctypes.c_size_t),\n"
+            "                ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),\n"
+            "                ('QuotaNonPagedPoolUsage', ctypes.c_size_t),\n"
+            "                ('PagefileUsage', ctypes.c_size_t), ('PeakPagefileUsage', ctypes.c_size_t),\n"
+            "            ]\n"
+            "        k32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi\n"
+            "        k32.GetCurrentProcess.argtypes, k32.GetCurrentProcess.restype = [], wintypes.HANDLE\n"
+            "        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]\n"
+            "        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL\n"
+            "        pmc = PMC()\n"
+            "        pmc.cb = ctypes.sizeof(pmc)\n"
+            "        if not psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):\n"
+            "            raise ctypes.WinError()\n"
+            "        return pmc.PeakWorkingSetSize // 1024\n"
+            "    import resource\n"
+            "    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
             "w = synth.World(Path(tempfile.mkdtemp()), color=True)\n"
             "w.center('A'); w.center('B')\n"
             "A = w.char('A', audit='pending'); B = w.char('B', audit='done')\n"
@@ -430,9 +496,9 @@ class Heavy(Base):
             "w.confirm([w.face('B') for _ in range(100)], B)\n"
             "[w.face('A') for _ in range(200)]\n"
             "w.settings(judge='v3'); w.commit(); w.eng.ensure(w.con)\n"
-            "b = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+            "b = peak()\n"
             "w.classify()\n"
-            "a = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+            "a = peak()\n"
             "print((a - b) // 1024)\n")
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
