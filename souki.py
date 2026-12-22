@@ -48,13 +48,14 @@ except ImportError:
     sys.stderr.write("Pillow が必要です:  pip install Pillow\n")
     raise
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 APP_NAME = "想起"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 DB_PATH = DATA_DIR / "souki.db"
 THUMB_DIR = DATA_DIR / "thumbs"
 CONFIG_PATH = APP_DIR / "config.json"
+TRIAL_PATH = APP_DIR / "試す版.json"      # この目印があるときだけ、見本の台帳で開く「試す版」になる
 BRIDGE_SRC = APP_DIR / "comfyui_node" / "souki_bridge"   # ComfyUI に入れる受け口
 BRIDGE_VERSION = "1.0.0"
 
@@ -96,6 +97,71 @@ def save_config(cfg: dict) -> None:
     tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
     tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(CONFIG_PATH)
+
+
+# --------------------------------------------------------------------------
+# 試す版（受け入れ前の版を、見本の台帳で開く。いつもの想起では何もしない）
+# --------------------------------------------------------------------------
+
+REAL_PORTS = (8765, 8188)                # いつもの想起と、本物の ComfyUI
+
+
+class TrialError(RuntimeError):
+    """試す版が、本物に触れそうになった。"""
+
+
+def trial() -> dict | None:
+    """目印（試す版.json）の中身。無ければ None。読めない目印は、いつもの想起とみなさずに止める。"""
+    if not TRIAL_PATH.exists():
+        return None
+    try:
+        return {"comfy_url": str(json.loads(TRIAL_PATH.read_text(encoding="utf-8"))["comfy_url"])}
+    except Exception as e:
+        raise TrialError(f"試す版の目印（{TRIAL_PATH.name}）が読めません: {e}")
+
+
+def trial_check(port=None, comfy_url=None, dirs=()) -> None:
+    """試す版のとき、使うポート・つなぐ ComfyUI・触るフォルダが見本のものかを確かめる。違えば TrialError。"""
+    t = trial()
+    if t is None:
+        return
+    if port is not None and int(port) in REAL_PORTS:
+        raise TrialError(f"試す版は、本物が使うポート（{port}）では起動しません。")
+    if comfy_url is not None:
+        url = str(comfy_url).strip().rstrip("/")
+        if url != t["comfy_url"].rstrip("/") or urlparse(url).port in REAL_PORTS + (None,):
+            raise TrialError(f"試す版は、見本の ComfyUI（{t['comfy_url']}）にしかつなぎません: {comfy_url}")
+    for d in dirs:
+        if not Path(d).resolve().is_relative_to(APP_DIR):
+            raise TrialError(f"試す版は、自分のフォルダの外には触りません: {d}")
+
+
+def trial_check_ledger() -> None:
+    """試す版は、見本の印（meta の mihon）がある台帳しか開かない。無ければ、書き込む前に止める。"""
+    if trial() is None:
+        return
+    try:
+        con = sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
+        try:
+            ok = con.execute("SELECT 1 FROM meta WHERE key='mihon'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        ok = None
+    if not ok:
+        raise TrialError(f"見本の印が無い台帳なので、試す版では開きません: {DB_PATH}")
+
+
+def page_bytes(f: Path) -> bytes:
+    """画面の HTML。試す版のときは、題と帯で、本物と見間違えないようにする。"""
+    b = f.read_bytes()
+    if trial() is None:
+        return b
+    band = ('<div id="trial-band" style="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;'
+            'background:#c2410c;color:#fff;font:700 18px/34px sans-serif;text-align:center">'
+            '試す版・見本の台帳（本物の台帳と ComfyUI には触りません）</div>')
+    s = b.decode("utf-8").replace("<title>", "<title>【試す版】", 1).replace("<body>", "<body>" + band, 1)
+    return s.replace("</head>", "<style>body{padding-bottom:34px}</style></head>", 1).encode("utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -2465,6 +2531,7 @@ def api_bridge_install(body: dict) -> dict:
                 "error": "ComfyUI の custom_nodes フォルダが見つかりませんでした。"
                          "ComfyUI を起動してからもう一度押すか、フォルダの場所を入れてください。"}
     dst = dirs[0] / "souki_bridge"
+    trial_check(dirs=[dst])
     try:
         shutil.copytree(BRIDGE_SRC, dst, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -2673,6 +2740,7 @@ def api_chara_export(body: dict) -> dict:
     if err:
         return err
     out_dir = Path(body.get("out") or (APP_DIR / "export"))
+    trial_check(dirs=[out_dir])
     mode = body.get("mode", "sheet")
     res = {"ok": True, "dir": str(out_dir)}
     con = STATE.rcon
@@ -2798,6 +2866,7 @@ def api_settings(body: dict | None = None) -> dict:
             else:
                 cfg.pop("save_template", None)
             STATE.cfg["save_template"] = cfg.get("save_template")
+        trial_check(comfy_url=cfg.get("comfy_url"), dirs=cfg.get("output_dirs") or [])
         save_config(cfg)
         STATE.cfg.update({k: cfg[k] for k in ("output_dirs", "comfy_url") if k in cfg})
         if "comfy_url" in body:
@@ -5015,7 +5084,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not f.exists():
                     return self._send(404, "ui.html が見つかりません".encode("utf-8"),
                                       "text/plain; charset=utf-8")
-                return self._send(200, f.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, page_bytes(f), "text/html; charset=utf-8")
 
             if path in ("/" + APP_PATH, "/" + APP_PATH + "/"):
                 # 専用の窓の入口。台帳へ案内する（窓の名札は、最初に開いた URL で決まる）
@@ -5027,7 +5096,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not f.exists():
                     return self._send(404, "chara.html が見つかりません".encode("utf-8"),
                                       "text/plain; charset=utf-8")
-                return self._send(200, f.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, page_bytes(f), "text/html; charset=utf-8")
 
             if path in ("/favicon.ico", "/icon/souki.png", "/icon/chara.png"):
                 name = {"/favicon.ico": "souki.ico", "/icon/souki.png": "souki_256.png",
@@ -5396,6 +5465,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api_settings(body))
             if u.path == "/api/reindex":
                 dirs = body.get("dirs") or STATE.cfg.get("output_dirs") or []
+                trial_check(dirs=dirs)
                 started = start_index_bg(dirs, bool(body.get("full")))
                 return self._json({"ok": True, "started": started})
             return self._send(404, b"not found", "text/plain")
@@ -5513,6 +5583,9 @@ def open_app_window(url: str, cfg: dict | None = None, remember: bool = True) ->
 # Edge はプロファイルのアイコンができたときなどに名札を付け直すので、戻されたら付け直す。
 APP_USER_MODEL_ID = "Souki.Ledger"
 WINDOW_TITLE_HEAD = "想起"               # ui.html・chara.html の <title> の頭
+WINDOW_ICON = "souki.ico"
+if TRIAL_PATH.exists():                  # 試す版は、タスクバーでも別の物にする（本物の窓に名札を付けない）
+    APP_USER_MODEL_ID, WINDOW_TITLE_HEAD, WINDOW_ICON = "Souki.Trial", "【試す版】想起", "試す版.ico"
 _PKEY_FMT = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"   # System.AppUserModel.*
 PID_ID, PID_RELAUNCH_COMMAND, PID_RELAUNCH_ICON, PID_RELAUNCH_NAME = 5, 2, 3, 4
 
@@ -5652,7 +5725,7 @@ def relaunch_command(bat: Path) -> str:
 
 def identity_values() -> dict:
     return {PID_RELAUNCH_COMMAND: relaunch_command(APP_DIR / "起動.bat"),
-            PID_RELAUNCH_ICON: f"{APP_DIR / 'souki.ico'},0",
+            PID_RELAUNCH_ICON: f"{APP_DIR / WINDOW_ICON},0",
             PID_RELAUNCH_NAME: APP_NAME,
             PID_ID: APP_USER_MODEL_ID}
 
@@ -5669,7 +5742,7 @@ def identity_pass(w, values: dict, seen: dict) -> dict:
         n = seen.get(hwnd, 0)
         res = w.set_identity(hwnd, values)
         if n == 0:
-            w.set_icon(hwnd, str(APP_DIR / "souki.ico"))
+            w.set_icon(hwnd, str(APP_DIR / WINDOW_ICON))
         after = w.get_id(hwnd)
         seen[hwnd] = n + 1
         if n < 3:
@@ -5921,6 +5994,8 @@ def cmd_serve(args) -> None:
     if args.comfy:
         cfg["comfy_url"] = args.comfy
     port = args.port or cfg.get("server_port", 8765)
+    trial_check(port=port, comfy_url=cfg.get("comfy_url"), dirs=cfg.get("output_dirs") or [])
+    trial_check_ledger()
     url = f"http://127.0.0.1:{port}/"
     win_url = app_window_url(port)       # 専用の窓は /souki で開く（タスクバーの名札を台割工房と分けるため）
 

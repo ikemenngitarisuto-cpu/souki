@@ -88,7 +88,7 @@ def _fresh_vision_bytecode() -> None:
 _fresh_vision_bytecode()
 import vision as V  # noqa: E402
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 if V.VERSION != VERSION:
     raise ImportError(
         f"vision.py の版（{V.VERSION}）が chara.py（{VERSION}）と違います。"

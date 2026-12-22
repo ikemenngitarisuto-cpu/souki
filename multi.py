@@ -32,7 +32,7 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 
 STRICT = 0.92            # 何人もいる絵の自動の線（1 人の絵の線にこれを掛ける。小さいほど厳しい）
 GAP = 0.02               # 組み合わせの 1 番手と 2 番手の差がこれより小さければ、絵ごと確認待ち
