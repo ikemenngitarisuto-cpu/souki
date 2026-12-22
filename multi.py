@@ -32,7 +32,7 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 
 STRICT = 0.92            # 何人もいる絵の自動の線（1 人の絵の線にこれを掛ける。小さいほど厳しい）
 GAP = 0.02               # 組み合わせの 1 番手と 2 番手の差がこれより小さければ、絵ごと確認待ち
@@ -196,6 +196,8 @@ def _solve(A: np.ndarray) -> list | None:
     """行 × 列のコスト表（inf は使えない）で、列を 1 回ずつしか使わない、合計のいちばん小さい割り当て
     （ハンガリー法。行の数の 3 乗くらいの手間で済む）。行ごとの列を返す。組めなければ None。"""
     n, m = A.shape
+    if n > m:                            # 行が列より多いと組めない（下の探し方だと終わらなくなる）
+        return None
     big = 1e9
     a = np.where(np.isfinite(A), A, big)
     u, v = np.zeros(n + 1), np.zeros(m + 1)

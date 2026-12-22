@@ -40,7 +40,7 @@ from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_DIR = APP_DIR / "models"

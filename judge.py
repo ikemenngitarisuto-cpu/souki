@@ -41,7 +41,7 @@ import numpy as np
 import chara as C          # 読み込みの途中でも使えるよう、関数の中でだけ C.… を引く
 import traits as T
 
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 
 MIN_POS = 20               # 手持ちで測るのに要る、その子の見本（見た確定）の数
 MIN_NEG = 30               # 同じく、その子ではない顔（ほかの子の見た確定と、その子の否）の数

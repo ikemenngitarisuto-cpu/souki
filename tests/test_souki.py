@@ -1057,7 +1057,7 @@ class Window(unittest.TestCase):
         w.ids[101] = "MSEdge.127.0.0.1_/souki.soukiedge.Default"    # Edge が付け直した
         seen = souki.identity_pass(w, values, seen)
         self.assertEqual((w.ids[101], w.sets, w.icons), ("Souki.Ledger", 2, [101]))
-        self.assertTrue(values[souki.PID_RELAUNCH_COMMAND].endswith('/c ""' + str(ENV["app"] / "起動.bat") + '""'))
+        self.assertTrue(values[souki.PID_RELAUNCH_COMMAND].endswith('/c ""' + str(Path(souki.__file__).resolve().parent / "起動.bat") + '""'))
         self.assertTrue(values[souki.PID_RELAUNCH_ICON].endswith("souki.ico,0"))
 
     def test_window_entry_redirects_to_ledger(self):
