@@ -384,6 +384,9 @@ class ManyHeads(unittest.TestCase):
                 for (tb, _), (tf, _) in zip(brute, fast):
                     self.assertAlmostEqual(tf, tb, delta=1e-9, msg=(k, allow_dupe, nf, nc))
 
+    def test_more_rows_than_columns_is_not_endless(self):
+        self.assertIsNone(M._solve(np.zeros((2, 1))))
+
     def test_forty_heads_finish(self):
         """頭が 40 個あっても、10 秒以内に重複なしの割り当てが返る。"""
         rng = np.random.default_rng(1)

@@ -196,6 +196,8 @@ def _solve(A: np.ndarray) -> list | None:
     """行 × 列のコスト表（inf は使えない）で、列を 1 回ずつしか使わない、合計のいちばん小さい割り当て
     （ハンガリー法。行の数の 3 乗くらいの手間で済む）。行ごとの列を返す。組めなければ None。"""
     n, m = A.shape
+    if n > m:                            # 行が列より多いと組めない（下の探し方だと終わらなくなる）
+        return None
     big = 1e9
     a = np.where(np.isfinite(A), A, big)
     u, v = np.zeros(n + 1), np.zeros(m + 1)
