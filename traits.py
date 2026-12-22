@@ -34,7 +34,7 @@ from PIL import Image
 
 import vision as V
 
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 
 MODEL_TAG = "wd-swinv2-tagger-v3"      # c_traits.model に入れる名前（モデルを変えたら読み直す）
 

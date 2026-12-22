@@ -32,7 +32,7 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 
 CORE_MAX = 48            # 芯として 1 画面に出す数
 KINDS = {"star", "audit_core", "audit_more", "audit_reopen", "order", "sample_done",

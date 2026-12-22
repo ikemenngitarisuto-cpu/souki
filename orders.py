@@ -28,7 +28,7 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 
 SAMPLE = 12          # 見本の列に出す顔の数
 

@@ -1926,7 +1926,7 @@ function alive(){
 alive(); setInterval(alive, 5000);
 window.addEventListener("pagehide", () => { try{ navigator.sendBeacon("/api/bye", ""); }catch(e){} });
 
-const UI_VERSION = "3.0.1";
+const UI_VERSION = "3.0.2";
 async function checkVersion(){
   try{
     const v = await api("/api/version");

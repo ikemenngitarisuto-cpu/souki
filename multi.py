@@ -32,12 +32,13 @@ import numpy as np
 
 import chara as C
 
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 
 STRICT = 0.92            # 何人もいる絵の自動の線（1 人の絵の線にこれを掛ける。小さいほど厳しい）
 GAP = 0.02               # 組み合わせの 1 番手と 2 番手の差がこれより小さければ、絵ごと確認待ち
 OUTSIDE = 0.03           # 「いるはずの子」の外の子に割り当てるときの上乗せ（見た目がはっきりしているときだけ）
 MAX_CAND = 4             # 1 つの頭について考えるキャラの数
+BRUTE_MAX = 20000        # 組み合わせがこの数までなら全部ためす。多い絵（一覧の絵など、頭がたくさん）は割り当ての解き方で出す
 
 
 # --------------------------------------------------------------------------
@@ -191,24 +192,103 @@ def expected_chars(con, x, images: list[int]) -> dict:
 # 絵ごとの割り当て
 # --------------------------------------------------------------------------
 
+def _solve(A: np.ndarray) -> list | None:
+    """行 × 列のコスト表（inf は使えない）で、列を 1 回ずつしか使わない、合計のいちばん小さい割り当て
+    （ハンガリー法。行の数の 3 乗くらいの手間で済む）。行ごとの列を返す。組めなければ None。"""
+    n, m = A.shape
+    big = 1e9
+    a = np.where(np.isfinite(A), A, big)
+    u, v = np.zeros(n + 1), np.zeros(m + 1)
+    p = np.zeros(m + 1, dtype=np.int64)            # 列 → 行（1 から。0 は空き）
+    way = np.zeros(m + 1, dtype=np.int64)
+    for i in range(1, n + 1):
+        p[0], j0 = i, 0
+        minv = np.full(m + 1, np.inf)
+        used = np.zeros(m + 1, dtype=bool)
+        while True:
+            used[j0] = True
+            i0 = int(p[j0])
+            cur = np.full(m + 1, np.inf)
+            cur[1:] = a[i0 - 1] - u[i0] - v[1:]
+            better = ~used & (cur < minv)
+            minv[better], way[better] = cur[better], j0
+            free = ~used
+            free[0] = False
+            j1 = int(np.argmin(np.where(free, minv, np.inf)))
+            delta = minv[j1]
+            u[p[used]] += delta
+            v[used] -= delta
+            minv[free] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while j0:
+            j1 = int(way[j0])
+            p[j0], j0 = p[j1], j1
+    out = [-1] * n
+    for j in range(1, m + 1):
+        if p[j]:
+            out[int(p[j]) - 1] = j - 1
+    return out if all(j >= 0 and np.isfinite(A[f, j]) for f, j in enumerate(out)) else None
+
+
 def _best_assignments(cost: np.ndarray, allow_dupe: bool, top: int = 2) -> list:
-    """頭 × 候補（最後の列は「どの子でもない」）のコスト表から、合計の小さい組み合わせを top 個。
-    同じ子（「どの子でもない」以外）は 1 回まで（allow_dupe なら何回でも）。"""
+    """頭 × 候補（最後の列は「どの子でもない」）のコスト表から、合計の小さい組み合わせを 2 番目まで。
+    同じ子（「どの子でもない」以外）は 1 回まで（allow_dupe なら何回でも）。
+
+    組み合わせの数は頭の数で掛け算に増える（候補 6 つで頭 13 個なら 130 億、40 個なら終わらない）。
+    v3.0.1 までは全部ためしていたので、頭の多い絵が 1 枚あると判定が永久に終わらなかった。
+    少ないときだけ全部ためし、多いときは割り当ての解き方で同じ答え（1 番手と 2 番手）を出す。"""
     nf, nc = cost.shape
+    none = nc - 1
     opts = []
+    n = 1
     for f in range(nf):
         o = np.argsort(cost[f], kind="stable")[:MAX_CAND + 1].tolist()
-        if nc - 1 not in o:
-            o.append(nc - 1)
+        if none not in o:
+            o.append(none)
         opts.append([j for j in o if np.isfinite(cost[f, j])])
-    best = []
-    for combo in itertools.product(*opts):
-        used = [j for j in combo if j != nc - 1]
-        if not allow_dupe and len(used) != len(set(used)):
-            continue
-        tot = float(sum(cost[f, j] for f, j in enumerate(combo)))
-        best.append((tot, combo))
-    best.sort(key=lambda t: (t[0], t[1]))
+        n *= len(opts[-1])
+    if not n:
+        return []
+
+    def total(combo) -> float:
+        return float(sum(cost[f, j] for f, j in enumerate(combo)))
+
+    if n <= BRUTE_MAX:
+        best = []
+        for combo in itertools.product(*opts):
+            used = [j for j in combo if j != none]
+            if not allow_dupe and len(used) != len(set(used)):
+                continue
+            best.append((total(combo), combo))
+        best.sort(key=lambda t: (t[0], t[1]))
+        return best[:top]
+
+    if allow_dupe:                      # 頭ごとに別々に選べる。2 番手は、どれか 1 つだけ次の候補にしたもの
+        first = tuple(o[0] for o in opts)
+        rest = [first[:f] + (o[1],) + first[f + 1:] for f, o in enumerate(opts) if len(o) > 1]
+    else:
+        # 「どの子でもない」は何回でも使えるので、頭ごとに 1 列ずつ自分専用の列を足す
+        A = np.full((nf, none + nf), np.inf)
+        for f, o in enumerate(opts):
+            for j in o:
+                A[f, none + f if j == none else j] = cost[f, j]
+        sol = _solve(A)
+        if sol is None:
+            return []
+        first = tuple(min(j, none) for j in sol)
+        rest = []                       # 2 番手は、1 番手の組をどれか 1 つ使えなくしたときの、いちばん良いもの
+        for f, j in enumerate(sol):
+            keep, A[f, j] = A[f, j], np.inf
+            if np.isfinite(A[f]).any():
+                s2 = _solve(A)
+                if s2 is not None:
+                    rest.append(tuple(min(k, none) for k in s2))
+            A[f, j] = keep
+    best = [(total(first), first)]
+    if rest:
+        best.append(min(((total(c), c) for c in rest), key=lambda t: (t[0], t[1])))
     return best[:top]
 
 
