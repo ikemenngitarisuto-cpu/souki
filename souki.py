@@ -136,6 +136,11 @@ def trial_check(port=None, comfy_url=None, dirs=()) -> None:
             raise TrialError(f"試す版は、自分のフォルダの外には触りません: {d}")
 
 
+def trial_dirs(cfg: dict) -> list:
+    """設定にある、読み書きするフォルダ全部。"""
+    return [d for d in [*(cfg.get("output_dirs") or []), cfg.get("comfy_input"), cfg.get("comfy_custom_nodes")] if d]
+
+
 def trial_check_ledger() -> None:
     """試す版は、見本の印（meta の mihon）がある台帳しか開かない。無ければ、書き込む前に止める。"""
     if trial() is None:
@@ -2865,9 +2870,10 @@ def api_settings(body: dict | None = None) -> dict:
                 cfg["save_template"] = t
             else:
                 cfg.pop("save_template", None)
-            STATE.cfg["save_template"] = cfg.get("save_template")
-        trial_check(comfy_url=cfg.get("comfy_url"), dirs=cfg.get("output_dirs") or [])
+        trial_check(comfy_url=cfg.get("comfy_url") or "", dirs=trial_dirs(cfg))
         save_config(cfg)
+        if "save_template" in body:
+            STATE.cfg["save_template"] = cfg.get("save_template")
         STATE.cfg.update({k: cfg[k] for k in ("output_dirs", "comfy_url") if k in cfg})
         if "comfy_url" in body:
             old = STATE.comfy
@@ -5099,7 +5105,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, page_bytes(f), "text/html; charset=utf-8")
 
             if path in ("/favicon.ico", "/icon/souki.png", "/icon/chara.png"):
-                name = {"/favicon.ico": "souki.ico", "/icon/souki.png": "souki_256.png",
+                name = {"/favicon.ico": WINDOW_ICON if (APP_DIR / WINDOW_ICON).exists() else "souki.ico", "/icon/souki.png": "souki_256.png",
                         "/icon/chara.png": "chara_256.png"}[path]
                 f = APP_DIR / name
                 if not f.exists():
@@ -5482,7 +5488,7 @@ class Handler(BaseHTTPRequestHandler):
 # で付ける（Chromium の shell_integration_win.cc の GetAppUserModelIdForApp。ポート番号は入らない）。
 # 台割工房も「http://127.0.0.1:<ポート>/」と設定フォルダ「edge」なので、同じ名札になってまとめられていた。
 # 想起は、パスを /souki、設定フォルダを souki_edge にして、Edge が別の名札を付けるようにする。
-EDGE_DIR = DATA_DIR / "souki_edge"     # 想起専用の Edge の設定フォルダ（名前を「edge」にしない）
+EDGE_DIR = DATA_DIR / ("souki_trial_edge" if TRIAL_PATH.exists() else "souki_edge")   # 想起専用の Edge の設定フォルダ（名前を「edge」にしない）
 OLD_EDGE_DIR = DATA_DIR / "edge"       # v2.4.0〜2.4.1 の設定フォルダ
 APP_PATH = "souki"                     # 専用の窓で開く URL のパス（/souki → / へ案内する）
 LOG_PATH = DATA_DIR / "souki.log"
@@ -5726,7 +5732,7 @@ def relaunch_command(bat: Path) -> str:
 def identity_values() -> dict:
     return {PID_RELAUNCH_COMMAND: relaunch_command(APP_DIR / "起動.bat"),
             PID_RELAUNCH_ICON: f"{APP_DIR / WINDOW_ICON},0",
-            PID_RELAUNCH_NAME: APP_NAME,
+            PID_RELAUNCH_NAME: WINDOW_TITLE_HEAD,
             PID_ID: APP_USER_MODEL_ID}
 
 
@@ -5994,7 +6000,7 @@ def cmd_serve(args) -> None:
     if args.comfy:
         cfg["comfy_url"] = args.comfy
     port = args.port or cfg.get("server_port", 8765)
-    trial_check(port=port, comfy_url=cfg.get("comfy_url"), dirs=cfg.get("output_dirs") or [])
+    trial_check(port=port, comfy_url=cfg.get("comfy_url") or "", dirs=trial_dirs(cfg))
     trial_check_ledger()
     url = f"http://127.0.0.1:{port}/"
     win_url = app_window_url(port)       # 専用の窓は /souki で開く（タスクバーの名札を台割工房と分けるため）

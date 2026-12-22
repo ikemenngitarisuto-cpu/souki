@@ -38,6 +38,17 @@ LORA = {"ルル": ("rulu", "chara/rulu_v1.safetensors"), "ピナ": ("pinachan", 
 CLOTHES = ["sailor dress", "denim jacket", "hoodie", "kimono", "school uniform", "white dress"]
 DAYS = ["2025-3-14", "2025-3-15", "2025-4-2"]
 NEG = "worst quality, lowres"
+SIZE = (416, 608)
+HEADS = """
+import sqlite3, chara
+from PIL import Image
+con = sqlite3.connect(chara.DB_PATH)
+for iid, path, *box in con.execute("SELECT i.id, m.path, i.x1, i.y1, i.x2, i.y2 FROM c_instances i JOIN images m ON m.id = i.image_id").fetchall():
+    im, f = Image.open(path).convert("RGB"), chara.head_path(iid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    im.crop(tuple(int(v * n) for v, n in zip(box, im.size * 2))).save(f, quality=88)
+con.close()
+"""                                       # 顔の切り抜き（この版のプログラムが決めた置き場に作る）
 
 
 def prepare(dest: Path) -> None:
@@ -62,7 +73,7 @@ def icon(dest: Path) -> None:
 
 def pictures(out: Path, inp: Path, count: int) -> list:
     """見本の絵。[(ファイル名, [左からの顔の子])] を返す。"""
-    rnd, made, size = random.Random(20261222), [], (416, 608)
+    rnd, made, size = random.Random(20261222), [], SIZE
     for k, name in enumerate(("kigae_special", "kigae_standard", "qwen21_edit")):
         T.save_png(out / "見本のワークフロー" / f"{name}_00001_.png", T.load(name + ".api.json"), T.load(name + ".ui.json"),
                    im=mihon_e.draw(900 + k, size))
@@ -92,7 +103,7 @@ def pictures(out: Path, inp: Path, count: int) -> list:
 def people(db: Path, made: list) -> None:
     """キャラと顔を直接書く（顔の解析はしない）。3 枚に 1 枚は確認待ちにして、仕分けも試せるようにする。"""
     con = sqlite3.connect(db)
-    now, size = time.time(), 120
+    now, (w, h), size = time.time(), SIZE, 120
     cid = {n: con.execute("INSERT INTO c_characters(name, words, created_at) VALUES(?,?,?)", (n, w, now)).lastrowid
            for n, w in PEOPLE.items()}
     ids = dict(con.execute("SELECT filename, id FROM images"))
@@ -100,7 +111,7 @@ def people(db: Path, made: list) -> None:
         for k, who in enumerate(faces):
             x = 40 + k * 200
             iid = con.execute("INSERT INTO c_instances(image_id, idx, x1, y1, x2, y2, score, solo, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                              (ids[f], k, x, 60, x + size, 60 + size, 0.9, int(len(faces) == 1), now)).lastrowid
+                              (ids[f], k, x / w, 60 / h, (x + size) / w, (60 + size) / h, 0.9, int(len(faces) == 1), now)).lastrowid
             con.execute("INSERT INTO c_assign(instance_id, character_id, state, updated_at) VALUES(?,?,?,?)",
                         (iid, cid[who], "review" if i % 3 == 2 else "confirmed", now))
     con.execute("INSERT OR REPLACE INTO meta(key,val) VALUES('mihon','1')")
@@ -133,6 +144,7 @@ def main() -> None:
         sys.exit("見本の台帳を作れませんでした:\n" + (r.stdout + r.stderr)[-2000:])
     subprocess.run([sys.executable, "-B", "-c", "import chara; chara.connect().close()"], cwd=dest, check=True)   # キャラ帳の表
     people(dest / "data" / "souki.db", made)
+    subprocess.run([sys.executable, "-B", "-c", HEADS], cwd=dest, check=True)
     # 目印は最後に置く（ここから先は、見本の外に触れない）
     (dest / MARK).write_text(json.dumps({"comfy_url": comfy, "port": a.port}, ensure_ascii=False), encoding="utf-8")
     shutil.copytree(dest / "data", moto / "data")

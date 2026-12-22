@@ -362,6 +362,26 @@ class Multi(Base):
 class ManyHeads(unittest.TestCase):
     """何人もいる絵の組み合わせの解き方（multi._best_assignments）の試験。"""
 
+    def check_combo(self, cost, combo, total, allow_dupe):
+        """組が本当に選べるもので、合計と合っていて、同じ子を 2 回使っていないこと。"""
+        nf, nc = cost.shape
+        self.assertEqual(len(combo), nf)
+        self.assertTrue(all(0 <= j < nc and np.isfinite(cost[f, j]) for f, j in enumerate(combo)), combo)
+        self.assertAlmostEqual(sum(cost[f, j] for f, j in enumerate(combo)), total, delta=1e-9)
+        if not allow_dupe:
+            used = [j for j in combo if j != nc - 1]
+            self.assertEqual(len(used), len(set(used)), combo)
+
+    def test_impossible_tables_give_nothing(self):
+        """誰にも決められない頭があるときは、総当たりでも速い解き方でも、答えなし。"""
+        self.addCleanup(setattr, M, "BRUTE_MAX", M.BRUTE_MAX)
+        inf = np.inf
+        for cost, dupe in ((np.array([[0.1, inf], [0.2, inf]]), False), (np.array([[0.1, 0.2], [inf, inf]]), True),
+                           (np.array([[0.1, 0.2], [inf, inf]]), False)):
+            for m in (10 ** 9, 0):
+                M.BRUTE_MAX = m
+                self.assertEqual(list(M._best_assignments(cost, dupe)), [], (cost.tolist(), dupe, m))
+
     def test_fast_solver_gives_the_same_totals(self):
         """総当たりと速い解き方で、答えの数と合計が一致する（同点や np.inf を含む 1,000 個の表）。"""
         old = M.BRUTE_MAX
@@ -381,8 +401,11 @@ class ManyHeads(unittest.TestCase):
                 M.BRUTE_MAX = 0
                 fast = M._best_assignments(cost, allow_dupe)
                 self.assertEqual(len(fast), len(brute), (k, allow_dupe, nf, nc))
-                for (tb, _), (tf, _) in zip(brute, fast):
+                for (tb, _), (tf, combo) in zip(brute, fast):
                     self.assertAlmostEqual(tf, tb, delta=1e-9, msg=(k, allow_dupe, nf, nc))
+                    self.check_combo(cost, combo, tf, allow_dupe)
+                if len(fast) == 2:
+                    self.assertNotEqual(tuple(fast[0][1]), tuple(fast[1][1]), "1 番と 2 番が同じ組")
 
     def test_more_rows_than_columns_is_not_endless(self):
         self.assertIsNone(M._solve(np.zeros((2, 1))))
