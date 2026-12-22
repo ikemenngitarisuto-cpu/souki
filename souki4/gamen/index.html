@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>新しい想起</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/gamen/katachi.css">
+</head>
+<body>
+<div class="trial" id="trial" hidden>試す版です。見本の絵だけで動いています。本物の絵や台帳には触りません。</div>
+<header>
+  <div class="bar">
+    <h1 class="brand">想起<small>新</small></h1>
+    <div class="tools" id="tools"></div>
+    <div class="months" id="months"></div>
+    <div class="side"><span id="state" role="status"></span><button class="chip" id="reload" title="新しい絵が無いか、フォルダを見に行きます">更新</button></div>
+  </div>
+  <div class="kidrow"><button class="slide" data-kidslide="-1" aria-label="左の子を見る">‹</button><div class="kids" id="kids"></div><button class="slide" data-kidslide="1" aria-label="右の子を見る">›</button></div>
+</header>
+<button class="fresh" id="fresh" hidden></button>
+<div class="note" id="note" hidden><span></span><button class="chip" data-note>閉じる</button></div>
+<main id="main" tabindex="-1"></main>
+<aside id="open" tabindex="-1" hidden aria-label="開いた絵"></aside>
+<div class="toast" id="toast" role="alert" hidden></div>
+<noscript>この画面には JavaScript が要ります。</noscript>
+<script type="module" src="/gamen/main.js"></script>
+</body>
+</html>
